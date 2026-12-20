@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 // The importer (--watch): started by macOS whenever a drive is connected. It finds cards with clips,
@@ -32,6 +33,20 @@ struct Extra {
 
 /// A clip on the destination (lower-case name, size), or a drive (device, inode).
 struct Key: Hashable { let name: String, size: Int64 }
+
+/// What the last look at a destination found, folder by folder, saved in the settings folder (scans/).
+/// A folder's stamp (inode and time changed) moves whenever a file in it is added, removed or renamed,
+/// so a folder with the same stamp isn't read again; its subfolders are still looked at.
+struct ScanIndex: Codable {
+    struct Folder: Codable {
+        var stamp: [Int64]
+        var subdirs: [String]
+        var clips: [String: Int64]          // name -> size
+    }
+    var root: String
+    var exts: [String]                      // what counted as a clip; a different camera choice reads everything again
+    var folders: [String: Folder]           // by path
+}
 
 // MARK: - the window
 
@@ -349,22 +364,60 @@ final class Importer {
         return clips.sorted { ($0.mtime, $0.name) < ($1.mtime, $1.name) }
     }
 
-    /// Every clip already in a destination, wherever it was filed.
-    func alreadyThere(_ root: String) throws -> Set<Key> {
-        var seen = Set<Key>()
+    /// Every clip already in a destination, wherever it was filed, with where one copy of it is.
+    /// Folders that haven't changed since the last import aren't read again (see ScanIndex).
+    func alreadyThere(_ root: String) throws -> [Key: String] {
+        let file = supportDir.appendingPathComponent("scans")
+            .appendingPathComponent(SHA256.hash(data: Data(realPath(root).utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() + ".json")
+        let wanted = exts.sorted()
+        var index = ScanIndex(root: root, exts: wanted, folders: [:])
+        var seen: [Key: String]
+        if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(ScanIndex.self, from: data),
+           saved.root == root, saved.exts == wanted, let s = try? scan(root, saved.folders, into: &index) {
+            seen = s
+        } else {                                    // no saved scan, or it no longer fits: read everything
+            index.folders = [:]
+            seen = try scan(root, [:], into: &index)
+        }
+        try? makeDirs(file.deletingLastPathComponent().path)
+        try? JSONEncoder().encode(index).write(to: file, options: .atomic)
+        return seen
+    }
+
+    private func scan(_ root: String, _ before: [String: ScanIndex.Folder], into index: inout ScanIndex) throws -> [Key: String] {
+        var seen: [Key: String] = [:]
+        let settled = Date().timeIntervalSince1970 - 5
         func walk(_ dir: String) throws {
-            for e in try entries(dir) {             // an unreadable destination must never look like an empty one
-                if e.mode == S_IFDIR {
-                    if !e.name.hasPrefix(".") { try walk(e.path) }
-                } else if e.name.hasPrefix(".") {
-                    if e.name.hasSuffix(".importing") { unlink(e.path) }    // our own unfinished copy
-                } else if exts.contains(ext(e.name)), let size = fileSize(e.path) {
-                    seen.formUnion(keys(e.name, size))
+            var st = stat()
+            guard stat(dir, &st) == 0 else { throw SystemError() }
+            let stamp = [Int64(st.st_ino), Int64(st.st_mtimespec.tv_sec), Int64(st.st_mtimespec.tv_nsec)]
+            var folder = ScanIndex.Folder(stamp: stamp, subdirs: [], clips: [:])
+            var keep = Double(st.st_mtimespec.tv_sec) < settled     // changed just now: read it again next time
+            if let old = before[dir], old.stamp == stamp {
+                folder = old
+            } else {
+                for e in try entries(dir) {         // an unreadable destination must never look like an empty one
+                    if e.mode == S_IFDIR {
+                        if !e.name.hasPrefix(".") { folder.subdirs.append(e.name) }
+                    } else if e.name.hasPrefix(".") {
+                        if e.name.hasSuffix(".importing") { unlink(e.path); keep = false }    // our own unfinished copy
+                    } else if exts.contains(ext(e.name)), let size = fileSize(e.path) {
+                        folder.clips[e.name] = size
+                    }
                 }
             }
+            if keep { index.folders[dir] = folder }
+            for (name, size) in folder.clips { for k in keys(name, size) { seen[k] = join(dir, name) } }
+            for sub in folder.subdirs { try walk(join(dir, sub)) }
         }
         try walk(root)
         return seen
+    }
+
+    /// Whether a clip is already on a destination: the scan found it, and it's still there with the same size.
+    /// (A saved scan can't see a file changed in place, so each one is looked at again before it's skipped.)
+    func has(_ seen: [Key: String], _ key: Key) -> Bool {
+        seen[key].map { fileSize($0) == key.size } ?? false
     }
 
     /// Whether a file named like `other` belongs to the clip named like `clip` (names without extensions):
@@ -569,11 +622,11 @@ final class Importer {
 
         // which drives each clip still has to go to
         let seen = try alreadyThere(dest)
-        let seenBackup = backupHere ? try alreadyThere(backup) : []
+        let seenBackup = backupHere ? try alreadyThere(backup) : [:]
         var plan: [(clip: Clip, roots: [String], extras: [Extra])] = []
         for c in clips {
             let key = Key(name: c.name.lowercased(), size: c.size)
-            let roots = (seen.contains(key) ? [] : [dest]) + (backupHere && !seenBackup.contains(key) ? [backup] : [])
+            let roots = (has(seen, key) ? [] : [dest]) + (backupHere && !has(seenBackup, key) ? [backup] : [])
             if !roots.isEmpty { plan.append((c, roots, config.copyExtras ? extras(for: c, on: vol) : [])) }
         }
         let new = plan.map(\.clip)

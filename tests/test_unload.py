@@ -167,6 +167,51 @@ class UnloadTest(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.dest, "2026-12-18_Test-Shoot", "Footage", "C0001.MP4")))
         self.assertEqual(self.read("2026-12-18_Test-Shoot", "Footage", "C0002.MP4"), b"two")
 
+    def backdate(self, root):
+        """Makes every folder under root look untouched for a while, so a saved scan keeps it."""
+        for d, _, _ in os.walk(root):
+            os.utime(d, (1767225600, 1767225600))
+
+    def test_saved_scan_still_checks_each_clip(self):
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"one")
+        self.run_import()
+        self.backdate(self.dest)
+        self.assertIn("No New Clips", self.run_import())        # saves the scan
+        self.assertTrue(os.listdir(os.path.join(self.support, "scans")))
+        # the copy changes in place: its folder looks the same, but the clip isn't really there any more
+        clip = os.path.join(self.dest, "2026-12-18_Test-Shoot", "Footage", "C0001.MP4")
+        with open(clip, "r+b") as f:
+            f.truncate(1)
+        self.backdate(self.dest)
+        self.assertNotIn("No New Clips", self.run_import())
+        self.assertEqual(self.read("2026-12-18_Test-Shoot", "Footage", "C0001_2.MP4"), b"one")
+
+    def test_clip_moved_after_saved_scan_is_still_found(self):
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"one")
+        self.run_import()
+        self.backdate(self.dest)
+        self.run_import()                                       # saves the scan
+        os.makedirs(os.path.join(self.dest, "Archive", "Old"))
+        os.rename(os.path.join(self.dest, "2026-12-18_Test-Shoot", "Footage", "C0001.MP4"),
+                  os.path.join(self.dest, "Archive", "Old", "C0001.MP4"))
+        self.assertIn("No New Clips", self.run_import())
+        # and a clip removed since the last scan is copied again
+        os.remove(os.path.join(self.dest, "Archive", "Old", "C0001.MP4"))
+        self.backdate(self.dest)
+        self.assertNotIn("No New Clips", self.run_import())
+        self.assertEqual(self.read("2026-12-18_Test-Shoot", "Footage", "C0001.MP4"), b"one")
+
+    def test_broken_saved_scan_is_ignored(self):
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"one")
+        self.run_import()
+        self.backdate(self.dest)
+        self.run_import()
+        scans = os.path.join(self.support, "scans")
+        for name in os.listdir(scans):
+            with open(os.path.join(scans, name), "w") as f:
+                f.write("{not json")
+        self.assertIn("No New Clips", self.run_import())
+
     # ---------- backup drive ----------
 
     def test_backup_gets_every_clip_too(self):
