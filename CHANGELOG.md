@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1 (2026-12-20)
+
+- **Faster with a big archive.** Unload remembers what's in each project folder and only looks again in folders that changed, so it's ready to ask about a card sooner, especially on spinning drives and network storage. Every clip is still checked on the drive before it's skipped.
+
 ## 1.0 (2026-12-20)
 
 First release.
