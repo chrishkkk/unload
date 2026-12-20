@@ -1,0 +1,19 @@
+# Changelog
+
+## 1.0 (2026-12-20)
+
+First release.
+
+- **Starts on its own.** Plug in a camera card and Unload pops up. Nothing to open.
+- **Video, photos and audio.** Sony (XAVC, X-OCN, XDCAM), Canon Cinema EOS, mirrorless, drones and action cams, Blackmagic RAW and RED, plus RAW, JPEG and HEIF photos. External and audio recorders optional, and you can add your own cameras.
+- **Every file checked.** Each copy is flushed to the drive, read back and compared with the card (SHA-256) before it counts. Nothing on the card is ever changed.
+- **Never copies twice.** Anything already imported is skipped, and clips that reuse a name are saved as `NAME_2`.
+- **Organized for you.** Each import goes into a project folder named with the shoot date, with Video, Audio and Photos folders inside, and an optional folder per shoot day. Drag the folders into any order and tag each one Video, Audio or Photos.
+- **One key for the next card.** The project you're shooting is picked already. Type to search, use ↑ ↓, or press ⌘1–⌘5.
+- **Thumbnails, copy speed and time left** in the pop-up.
+- **One window for a whole shoot,** with Eject All at the end.
+- **Back up to a second drive** at the same time, with both copies checked.
+- **Copy metadata and proxies** (Sony XML, DJI GPS logs, photo XMP files, low-res proxies).
+- **DaVinci Resolve and Lightroom.** Clips go into a Resolve project in matching bins with proxies linked; photos open in Lightroom ready to add.
+- **Check for Updates,** with a notification when a new version is out.
+- **Download and go.** One self-contained app for Apple silicon and Intel Macs, macOS 14 or later.
