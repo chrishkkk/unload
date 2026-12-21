@@ -97,7 +97,7 @@ The first time you open it, macOS stops it with this message. That's normal for 
 
 <p align="center"><img src="docs/screenshots/pick-project.png" width="470" alt="The pop-up with clip thumbnails and the current shoot selected"></p>
 
-A window pops up showing what's on the card, with the first frame and length of the clips so you know which card it is.
+A window pops up with the first frames of what's on the card, so you know which card it is. Projects are listed by name, with the shoot date underneath: `2026-12-18_Lakeside-Wedding` shows as **Lakeside Wedding**, Dec 18. Hover over one to see its full folder name.
 
 - **First card of a shoot:** type a name like `lakeside wedding` and press **Return**. It becomes `2026-12-18_Lakeside-Wedding`.
 - **Next card of the same shoot:** the project is already picked (marked *This shoot*). Just press **Return**.
@@ -108,13 +108,13 @@ A window pops up showing what's on the card, with the first frame and length of 
 
 <p align="center"><img src="docs/screenshots/importing.png" width="470" alt="Importing with copy speed and time left"></p>
 
-You'll see the speed and time left. Press **Stop** any time; nothing half-copied is left behind.
+You'll see the time left and the speed. Press **Stop** any time; nothing half-copied is left behind.
 
 ### 4. Eject
 
-<p align="center"><img src="docs/screenshots/done.png" width="470" alt="Import Complete with Show in Finder, Eject and Done"></p>
+<p align="center"><img src="docs/screenshots/done.png" width="470" alt="A001 is safe to format, with Show in Finder, Done and Eject"></p>
 
-*Import Complete* means every file was copied **and checked**. Click **Eject**, then format the card in your camera like normal.
+*Safe to format* means every file was copied **and checked**. Press **Return** to eject, then format the card in your camera like normal.
 
 ### 5. Several cards? Same window
 
@@ -135,7 +135,7 @@ Plug in the next card whenever you like. It shows up in the same window, finishe
   </picture>
 </p>
 
-You choose the folder names in **Settings → Edit Folders…**. Turn on **Separate folder for each shoot day** and each day gets its own dated folder inside `Video`, `Audio` and `Photos`.
+You choose the folder names in **Settings → Projects → Edit Folders…**. Turn on **Separate folder for each shoot day** and each day gets its own dated folder inside `Video`, `Audio` and `Photos`.
 
 ### How your media stays safe
 
@@ -156,28 +156,57 @@ Open **Unload** from Applications any time.
 
 <p align="center"><img src="docs/screenshots/settings.png" width="460" alt="Unload settings"></p>
 
+Settings has five tabs. Switch between them with **⌘1–⌘5**.
+
+**General**
+
 | Setting | What it does |
 |---|---|
 | **Automatic Import** | The main on/off switch. |
-| **Projects Go To** | The folder your project folders go in, and how much space is free. If that drive isn't plugged in, Unload waits and tells you. |
+| **Projects go to** | The folder your project folders go in, and how much space is free. If that drive isn't plugged in, Unload waits and tells you. |
 | **Back up to a second drive** | Copies every file to a second drive at the same time, and checks both copies. If the backup drive isn't plugged in, it tells you not to format the card yet, and catches up next time. |
+| **Suggest the last project for** | How long the project you just used stays at the top for the next card (4 hours by default). |
+| **If you don't answer** | How long to wait before importing on its own, or keep waiting. |
+
+**Projects**
+
+| Setting | What it does |
+|---|---|
 | **Folder name** | How project folders are named: `YYYY-MM-DD_My-Project`, `DD-MM-YYYY_My-Project`, `MM-DD-YYYY_My-Project`, `YYYYMMDD_My-Project`, or just `My-Project`. *My-Project* is the name you type when a card goes in. The example below it updates as you change it. |
 | **Edit Folders…** | The folders inside each new project. Drag them into any order, and tag each one **Video**, **Audio**, **Photos** or no tag to choose what goes in it. Numbered names like `01_Video` renumber themselves when you reorder. |
 | **Separate folder for each shoot day** | Puts each day's files in a dated folder. Handy for multi-day shoots. |
-| **Cameras** | Which cameras to look for. See [Supported cameras](#supported-cameras). |
-| **Suggest the last project for** | How long the project you just used stays at the top for the next card (4 hours by default). |
-| **If you don't answer** | How long to wait before importing on its own, or keep waiting. |
+
+**Cameras**
+
+| Setting | What it does |
+|---|---|
+| **Camera list** | Which cameras to look for. See [Supported cameras](#supported-cameras). |
 | **Copy metadata and proxies** | On by default. Also copies the files cameras write next to each clip: Sony XML, DJI GPS logs, photo XMP files, and low-res proxies. |
+
+**Editing Apps**
+
+| Setting | What it does |
+|---|---|
 | **Add clips to DaVinci Resolve** | Off by default. After an import, opens a Resolve project with the same name, with clips in bins that match your folders and proxies linked. |
 | **Open photos in Lightroom** | Off by default. After an import, Lightroom opens with the new photos, ready to add with one click. |
-| **Advanced…** | Free space to always keep on your drive, where import logs go, the activity log, and **Check for Updates**. |
+
+**Advanced**
+
+| Setting | What it does |
+|---|---|
+| **Keep free** | Space to always leave on your drive (5 GB by default). |
+| **Import logs** | Where the spreadsheet of every clip copied goes. It's saved in the project folder unless you choose another place. |
+| **Activity log** | What Unload did and when. |
+| **Check for Updates** | Looks for a new version right away. |
 
 <details>
 <summary><b>More settings screens</b></summary>
 <br>
 <p align="center">
-  <img src="docs/screenshots/folders.png" width="380" alt="Edit Folders">
-  <img src="docs/screenshots/cameras.png" width="380" alt="Choose Cameras">
+  <img src="docs/screenshots/settings-projects.png" width="400" alt="The Projects tab">
+  <img src="docs/screenshots/folders.png" width="400" alt="Edit Folders">
+</p>
+<p align="center"><img src="docs/screenshots/cameras.png" width="400" alt="The Cameras tab">
 </p>
 </details>
 
@@ -217,6 +246,8 @@ In the pop-up, you never need the mouse:
 | *Type* | Search your projects, or name a new one |
 | **⌘1–⌘5** | Jump straight to a project in the list |
 | **Esc** | Skip this card |
+
+When an import is done, **Return** ejects the card and **Esc** closes the window.
 
 ---
 
@@ -269,24 +300,23 @@ Your settings live in `~/Library/Application Support/Unload/config.json`. Add an
 |---|---|
 | Nothing happens when I plug in a card | Open Unload and check **Automatic Import** is on and your camera is on in **Cameras**. Then check **System Settings → Privacy & Security → Files & Folders → Unload → Removable Volumes**. |
 | *"…isn't connected"* | Your projects folder (or backup) is on a drive that isn't plugged in. Plug it in and the import starts. |
-| *"Not Enough Space"* | Free up room on your drive, or pick a different projects folder. Unload always leaves 5 GB free (change it in **Advanced…**). |
-| *"Some Files Weren't Copied"* | Don't format the card. Plug it back in and Unload copies only what's missing. |
-| *"Not Backed Up"* | The backup drive wasn't plugged in. Plug in the backup drive and the card again. |
+| *"Not Enough Space"* | Free up room on your drive, or pick a different projects folder. Unload always leaves 5 GB free (change it in **Settings → Advanced**). |
+| *"Don't format … yet"* | Some files weren't copied, or the backup drive wasn't plugged in. The window says which. Plug the card back in (and the backup drive, if that was it) and Unload copies only what's missing. |
 | Clips didn't show up in Resolve | Set **Preferences → System → General → External scripting using** to **Local** in Resolve. |
 
 <details>
 <summary><b>What a problem looks like</b></summary>
 <br>
-<p align="center"><img src="docs/screenshots/problem.png" width="470" alt="Some Files Weren't Copied, with the list of files"></p>
+<p align="center"><img src="docs/screenshots/problem.png" width="470" alt="Don't format A001 yet, with the list of files"></p>
 </details>
 
-The activity log is in **Settings → Advanced… → Activity log**. If you're stuck, [open an issue](https://github.com/chrishkkk/unload/issues) with what it says.
+The activity log is in **Settings → Advanced → Activity log**. If you're stuck, [open an issue](https://github.com/chrishkkk/unload/issues) with what it says.
 
 ---
 
 ## Updates
 
-Unload checks GitHub for a new version at most once a day and sends you a notification when there is one. A banner also shows up at the top of Settings with a **Download** button. You can check any time with **Unload → Check for Updates…** or in **Advanced…**.
+Unload checks GitHub for a new version at most once a day and sends you a notification when there is one. A banner also shows up at the top of Settings with a **Download** button. You can check any time with **Unload → Check for Updates…** or in **Settings → Advanced**.
 
 To update, download the new `.dmg` and drag **Unload** into Applications, replacing the old one. Your settings stay.
 

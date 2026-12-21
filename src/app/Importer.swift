@@ -237,12 +237,13 @@ final class Importer {
     /// Results always get shown, in a new window if the first one has gone.
     /// card: the card's path, so the window can offer to eject it. short: the result in a few words, for the
     /// finished-cards list.
-    func showResult(_ ok: Bool, _ title: String, _ detail: String, failed: [(String, String)] = [],
+    /// next: what to do about a problem, shown under the list of files.
+    func showResult(_ ok: Bool, _ title: String, _ detail: String, failed: [(String, String)] = [], next: String? = nil,
                     folder: String? = nil, window: Window? = nil, card: String? = nil, short: String? = nil) {
-        logLine("RESULT:", ok ? "OK" : "PROBLEM", title, "|", detail, "|", failed.map { "\($0.0): \($0.1)" })
+        logLine("RESULT:", ok ? "OK" : "PROBLEM", title, "|", detail, next ?? "", "|", failed.map { "\($0.0): \($0.1)" })
         let message: [String: Any] = ["type": "finish", "ok": ok, "title": title, "detail": detail,
                                       "folder": folder ?? NSNull(), "eject": card ?? NSNull(),
-                                      "card": card.map(basename) ?? NSNull(), "short": short ?? title,
+                                      "card": card.map(basename) ?? NSNull(), "short": short ?? title, "next": next ?? NSNull(),
                                       "failed": failed.map { ["name": $0.0, "reason": $0.1] }]
         if !(window?.send(message) ?? false) { sessionWindow().send(message) }
     }
@@ -475,12 +476,12 @@ final class Importer {
         func spread(_ list: [Clip], _ n: Int) -> [Clip] {
             list.count <= n ? list : (0..<n).map { list[$0 * (list.count - 1) / max(n - 1, 1)] }
         }
-        let videos = spread(clips.filter { $0.to == "video" }, 5)
+        let videos = spread(clips.filter { $0.to == "video" }, 6)
         // fill up with photos, the JPEG of a RAW+JPEG pair rather than both
         var seen = Set<String>()
         let photos = clips.filter { $0.to == "photo" }.sorted { $0.label == "JPEG" && $1.label != "JPEG" }
             .filter { seen.insert(stem($0.name).lowercased()).inserted }.sorted { $0.mtime < $1.mtime }
-        return (videos + spread(photos, 5 - videos.count)).map { ["path": $0.path, "name": $0.name] }
+        return (videos + spread(photos, 6 - videos.count)).map { ["path": $0.path, "name": $0.name] }
     }
 
     // MARK: the current shoot
@@ -528,10 +529,10 @@ final class Importer {
         let day = dateText(firstDay(clips), fallback: false)
         let shot = DateFormatter.localizedString(from: firstDay(clips), dateStyle: .medium, timeStyle: .none)
         var message: [String: Any] = [
-            "type": "ask", "card": card, "summary": "\(things(clips)) · \(gb(total(clips))) · \(kinds) · shot \(shot)",
+            "type": "ask", "card": card, "summary": "\(things(clips)) · \(gb(total(clips)))", "about": "\(kinds) · shot \(shot)",
             "seconds": config.autoImportSeconds, "projects": names, "untitled": fallback, "prefix": day.isEmpty ? "" : day + "_",
             "recent": recent.map { ["name": $0.name, "when": $0.when.timeIntervalSince1970] },
-            "thumbs": thumbnails(clips), "more": max(clips.count - thumbnails(clips).count, 0)]
+            "thumbs": thumbnails(clips)]
         if let shoot = currentShoot(), names.contains(shoot.project) {
             message["current"] = ["name": shoot.project, "cards": shoot.cards, "when": shoot.time.timeIntervalSince1970]
         }
@@ -552,12 +553,12 @@ final class Importer {
 
     /// Counts bytes copied and bytes checked, and keeps the window up to date.
     final class Progress {
-        let window: Window, n: Int, title: String, project: String, todo: Int64
+        let window: Window, n: Int, title: String, detail: String, todo: Int64
         var did: Int64 = 0, clip = 1
         let start = Date()
         var last = Date.distantPast
-        init(_ window: Window, clips: [Clip], bytes: Int64, _ project: String) {
-            self.window = window; n = clips.count; self.project = project
+        init(_ window: Window, _ card: String, clips: [Clip], bytes: Int64, _ project: String) {
+            self.window = window; n = clips.count; detail = "\(card) to \(spoken(project).title)"
             title = "Importing " + things(clips).replacingOccurrences(of: "clip", with: "Clip").replacingOccurrences(of: "photo", with: "Photo")
             todo = max(bytes, 1)
         }
@@ -567,19 +568,19 @@ final class Importer {
             let now = Date()
             guard now.timeIntervalSince(last) >= 0.25 else { return }
             last = now
-            var status = "\(clip) of \(n)"
+            var status = "\(clip) of \(count(n, "file"))", title = title
             let spent = now.timeIntervalSince(start)
             if spent > 2 && did > 0 {
                 status += String(format: " · %.0f MB/s", Double(did) / spent / 1e6)     // card and drives together
             }
             if spent > 5 && did > 0 {
                 let left = spent * Double(todo - did) / Double(did)
-                status += " · " + (left > 5400 ? String(format: "about %.1f hours", left / 3600) :
-                                  left >= 90 ? "about \(count(Int((left / 60).rounded()), "minute"))" :
-                                  left > 45 ? "about a minute" : "less than a minute") + " left"
+                title = (left > 5400 ? String(format: "About %.1f hours", left / 3600) :
+                                  left >= 90 ? "About \(count(Int((left / 60).rounded()), "minute"))" :
+                                  left > 45 ? "About a minute" : "Less than a minute") + " left"
             }
             window.send(["type": "progress", "title": title,
-                         "detail": project, "fraction": Double(did) / Double(todo), "status": status])
+                         "detail": detail, "fraction": Double(did) / Double(todo), "status": status])
         }
     }
 
@@ -666,7 +667,7 @@ final class Importer {
         // bytes to read: the card once, then each copy read back
         let work = plan.reduce(Int64(0)) { sum, p in sum + (p.clip.size + p.extras.reduce(0) { $0 + $1.size }) * Int64(1 + p.roots.count) }
         logLine("copying \(things(new)), \(gb(total(new))), to \(project)" + (backupHere ? " and its backup" : ""))
-        let progress = Progress(window, clips: new, bytes: work, project)
+        let progress = Progress(window, card, clips: new, bytes: work, project)
         let awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Importing clips")
         defer { ProcessInfo.processInfo.endActivity(awake) }
         var copied: [Clip] = [], failed: [(String, String)] = [], rows: [[Any]] = [], forResolve: [Resolve.Item] = []
@@ -702,7 +703,7 @@ final class Importer {
                 let why: String? = !exists(vol) ? "The card was disconnected." :
                                    !isDir(dest) ? "\(destTitle) was disconnected." :
                                    backupHere && !isDir(backup) ? "The backup drive \(backupName) was disconnected." :
-                                   error is Stopped ? "Not copied." : nil
+                                   error is Stopped ? "The import was stopped." : nil
                 failed.append((c.name, why ?? plain(error)))
                 if let why {
                     failed += plan[(i + 1)...].map { ($0.clip.name, why) }
@@ -715,7 +716,7 @@ final class Importer {
 
         var afterNote = ""
         if config.resolveProject && !forResolve.isEmpty && !window.stop {
-            window.send(["type": "progress", "title": "Adding to DaVinci Resolve", "detail": project, "fraction": 1.0,
+            window.send(["type": "progress", "title": "Adding to DaVinci Resolve", "detail": spoken(project).title, "fraction": 1.0,
                          "status": "Adding \(count(forResolve.count)) to the project…"])
             afterNote = addToResolve(project, forResolve)
         }
@@ -727,23 +728,23 @@ final class Importer {
         let done = copied.count
         let places = backupHere ? "\(destName) and \(backupName)" : destName
         if !failed.isEmpty {
-            let some = done > 0 ? "\(things(copied)) \(were(done)) copied and checked. " : ""
-            showResult(false, window.stop ? "Import Stopped" : "Some Files Weren’t Copied",
-                       "Don’t format “\(card)” yet. \(some)To copy the rest, connect the card again.",
-                       failed: failed, folder: folder, window: window, card: stillThere,
+            let some = done > 0 ? " \(things(copied)) \(were(done)) copied and checked." : ""
+            showResult(false, "Don’t format \(card) yet", "\(count(failed.count, "file")) \(were(failed.count))n’t copied.\(some)",
+                       failed: failed, next: "Connect the card again and Unload copies just what’s missing.",
+                       folder: folder, window: window, card: stillThere,
                        short: window.stop ? "Stopped, \(things(copied)) copied" : "\(count(failed.count, "file")) not copied")
         } else if !backup.isEmpty && !backupHere {
-            showResult(false, "Not Backed Up",
-                       "\(things(copied)) \(were(done)) copied to \(destName) and checked, but the backup drive \(backupName) isn’t connected. "
-                       + "Don’t format “\(card)” yet: connect the backup drive and the card again to back them up." + afterNote,
+            showResult(false, "Don’t format \(card) yet",
+                       "\(things(copied)) \(were(done)) copied to \(destName) and checked, but the backup drive \(backupName) isn’t connected." + afterNote,
+                       next: "Connect the backup drive and the card again to back them up.",
                        folder: folder, window: window, card: stillThere, short: "Copied, not backed up yet")
         } else {
-            var detail = "\(things(copied)) \(were(done)) copied to \(places) and checked. It’s safe to eject “\(card)”."
+            var detail = "\(things(copied)) \(were(done)) copied to \(places) and checked."
             if old > 0 {
                 let newPaths = Set(new.map(\.path))
                 detail += " \(things(clips.filter { !newPaths.contains($0.path) })) already copied before \(were(old)) skipped."
             }
-            showResult(true, "Import Complete", detail + afterNote, folder: folder, window: window, card: stillThere,
+            showResult(true, "\(card) is safe to format", detail + afterNote, folder: folder, window: window, card: stillThere,
                        short: "\(things(copied)) copied and checked")
         }
         return true

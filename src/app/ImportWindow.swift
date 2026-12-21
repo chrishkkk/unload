@@ -12,10 +12,10 @@ struct Shoot: Decodable { let name: String; let cards: Int; let when: Double }
 struct Thumb: Decodable, Hashable { let path: String; let name: String }
 struct Message: Decodable {
     let type: String
-    var card: String?, summary: String?, seconds: Int?, projects: [String]?, prefix: String?, untitled: String?
-    var recent: [Recent]?, current: Shoot?, thumbs: [Thumb]?, more: Int?
+    var card: String?, summary: String?, about: String?, seconds: Int?, projects: [String]?, prefix: String?, untitled: String?
+    var recent: [Recent]?, current: Shoot?, thumbs: [Thumb]?
     var fraction: Double?, status: String?
-    var ok: Bool?, title: String?, detail: String?, folder: String?, eject: String?, failed: [Failure]?, short: String?
+    var ok: Bool?, title: String?, detail: String?, folder: String?, eject: String?, failed: [Failure]?, short: String?, next: String?
 }
 
 /// A card finished earlier in this session, shown as one line at the top of the window.
@@ -103,28 +103,27 @@ final class Model: ObservableObject {
     func ejectAll() { ejectable.forEach(eject) }
 }
 
-struct Header: View {
-    let image: AnyView, title: String, detail: String
+/// The result at a glance: a green check or an orange exclamation mark on a soft circle of the same color.
+struct ResultIcon: View {
+    let ok: Bool
+    var size: CGFloat = 52
     var body: some View {
-        HStack(alignment: .top, spacing: 14) {
-            image.frame(width: 52, height: 52)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(title).font(.headline)
-                Text(detail).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
-        }
+        Circle().fill((ok ? Color.green : .orange).opacity(0.2)).frame(width: size, height: size)
+            .overlay(Image(systemName: ok ? "checkmark" : "exclamationmark")
+                .font(.system(size: size * 0.46, weight: .semibold)).foregroundStyle(ok ? .green : .orange))
+            .accessibilityElement().accessibilityLabel(ok ? "Done" : "Problem")
     }
 }
 
-struct FlexibleButtons: ViewModifier {
-    func body(content: Content) -> some View {
-        #if compiler(>=6.2)     // buttonSizing needs the macOS 26 SDK (Xcode 26)
-        if #available(macOS 26, *) { content.buttonSizing(.flexible) } else { content }
-        #else
-        content
-        #endif
+struct Headline: View {
+    let title: String, detail: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.system(size: 20, weight: .bold)).accessibilityAddTraits(.isHeader)
+            Text(detail).foregroundStyle(.secondary).monospacedDigit().textSelection(.enabled)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -132,11 +131,6 @@ struct ContentView: View {
     @ObservedObject var model: Model
     @FocusState private var topicFocused: Bool
     var m: Message { model.m }
-    var appIcon: AnyView { AnyView(Image(nsImage: NSApp.applicationIconImage).resizable()) }
-    func symbol(_ name: String, _ color: Color) -> AnyView {
-        AnyView(Image(systemName: name).resizable().scaledToFit().symbolRenderingMode(.palette)
-            .foregroundStyle(color == .green ? .white : .black, color).padding(5))
-    }
 
     var body: some View {
         VStack(spacing: 18) {
@@ -167,7 +161,7 @@ struct ContentView: View {
     /// One choice in the project list.
     struct Row: Identifiable {
         enum Kind { case current, new, existing }
-        let kind: Kind, name: String, note: String
+        let kind: Kind, name: String, title: String, note: String     // name: the folder; title: how it's shown
         var id: String { "\(kind)-\(name)" }
     }
 
@@ -185,17 +179,21 @@ struct ContentView: View {
         var out: [Row] = []
         var existing: [Row] = []
         if let c = m.current {
-            existing.append(Row(kind: .current, name: c.name, note: "This shoot · \(c.cards) card\(c.cards == 1 ? "" : "s") imported \(ago(c.when))"))
+            let p = spoken(c.name)
+            existing.append(Row(kind: .current, name: c.name, title: p.title,
+                                note: ["This shoot", p.date, "\(c.cards) card\(c.cards == 1 ? "" : "s") so far"].compactMap { $0 }.joined(separator: " · ")))
         }
         for r in m.recent ?? [] where r.name != m.current?.name {
-            existing.append(Row(kind: .existing, name: r.name, note: ago(r.when).prefix(1).uppercased() + ago(r.when).dropFirst()))
+            let p = spoken(r.name)
+            existing.append(Row(kind: .existing, name: r.name, title: p.title, note: p.date ?? ago(r.when).prefix(1).uppercased() + ago(r.when).dropFirst()))
         }
+        let new = projectName(t), p = spoken(new)
         if t.isEmpty {
             out = Array(existing.prefix(m.current == nil ? 0 : 1))
-            out.append(Row(kind: .new, name: projectName(""), note: "New project"))
+            out.append(Row(kind: .new, name: new, title: "New project", note: [p.date, p.title].compactMap { $0 }.joined(separator: " · ")))
             out += existing.dropFirst(m.current == nil ? 0 : 1).prefix(4)
         } else {
-            out.append(Row(kind: .new, name: projectName(t), note: "New project"))
+            out.append(Row(kind: .new, name: new, title: p.title, note: ["New project", p.date].compactMap { $0 }.joined(separator: " · ")))
             let key = t.lowercased().replacingOccurrences(of: " ", with: "-")
             out += existing.filter { $0.name.lowercased().contains(key) || $0.name.lowercased().contains(t.lowercased()) }.prefix(5)
         }
@@ -214,47 +212,51 @@ struct ContentView: View {
     }
 
     @ViewBuilder var ask: some View {
-        Header(image: appIcon, title: "Import “\(m.card ?? "")”?", detail: m.summary ?? "")
+        let name = Text(m.card ?? "").font(.system(size: 20, weight: .bold)).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
+        let summary = Text(m.summary ?? "").foregroundStyle(.secondary).help(m.about ?? "")
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline) { name.fixedSize(); Spacer(minLength: 12); summary.fixedSize() }
+            VStack(alignment: .leading, spacing: 4) { name; summary }.frame(maxWidth: .infinity, alignment: .leading)
+        }
         if let thumbs = m.thumbs, !thumbs.isEmpty {
-            HStack(spacing: 5) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                 ForEach(thumbs, id: \.self) { ThumbTile(thumb: $0) }
-                if let more = m.more, more > 0 {
-                    Color.clear.aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
-                        .overlay(Text("+\(more)").font(.callout).foregroundStyle(.secondary))
-                        .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                }
-                // always six slots, so a card with few clips doesn't get giant thumbnails
-                ForEach(0..<max(0, 6 - thumbs.count - ((m.more ?? 0) > 0 ? 1 : 0)), id: \.self) { _ in
-                    Color.clear.aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
-                }
             }
         }
-        VStack(alignment: .leading, spacing: 6) {
-            TextField("Project", text: $model.topic, prompt: Text("Search projects or type a new name"))
-                .labelsHidden().textFieldStyle(.roundedBorder).controlSize(.large).focused($topicFocused)
-                .onKeyPress(.downArrow) { move(1); return .handled }
-                .onKeyPress(.upArrow) { move(-1); return .handled }
-                .onSubmit { let r = rows; if r.indices.contains(model.selected) { choose(r[model.selected]) } }
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                TextField("Project", text: $model.topic, prompt: Text("Search, or name a new project"))
+                    .labelsHidden().textFieldStyle(.plain).font(.system(size: 14)).focused($topicFocused)
+                    .onKeyPress(.downArrow) { move(1); return .handled }
+                    .onKeyPress(.upArrow) { move(-1); return .handled }
+                    .onSubmit { let r = rows; if r.indices.contains(model.selected) { choose(r[model.selected]) } }
+            }
+            .padding(.horizontal, 11).frame(height: 36)
+            .background(Color(nsColor: .textBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(topicFocused ? Color.accentColor.opacity(0.7) : .secondary.opacity(0.4)))
+            .contentShape(Rectangle()).onTapGesture { topicFocused = true }
             let list = rows
             VStack(spacing: 2) {
                 ForEach(Array(list.enumerated()), id: \.element.id) { i, row in
                     let on = i == model.selected
                     HStack(spacing: 10) {
-                        Image(systemName: row.kind == .new ? "folder.badge.plus" : row.kind == .current ? "film.stack" : "folder")
-                            .frame(width: 18)
+                        Image(systemName: row.kind == .new ? "plus" : "folder").font(.system(size: 15)).frame(width: 22)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(row.name).lineLimit(1).truncationMode(.middle)
-                            Text(row.note).font(.caption).foregroundStyle(on ? Color.white.opacity(0.85) : .secondary)
+                            Text(row.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                            Text(row.note).font(.system(size: 12)).lineLimit(1).foregroundStyle(on ? Color.white.opacity(0.85) : .secondary)
                         }
                         Spacer(minLength: 8)
                         Text(on ? "↩" : shortcutLabel(i, list)).font(.caption.monospaced())
                             .foregroundStyle(on ? Color.white.opacity(0.85) : .secondary)
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .padding(.horizontal, 11).padding(.vertical, 7)
                     .foregroundStyle(on ? Color.white : Color.primary)
-                    .background(on ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(on ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .contentShape(Rectangle())
                     .onTapGesture { model.selected = i; choose(row) }
+                    .help(row.name)
+                    .accessibilityElement(children: .combine).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton)
                 }
             }
         }
@@ -268,8 +270,8 @@ struct ContentView: View {
         .onChange(of: model.topic) { model.touched = true; model.selected = 0 }
         .onAppear { topicFocused = true }
         HStack {
-            Text(model.touched || !model.countdown ? "" : "Imports to a new Untitled project in \(model.left) s")
-                .font(.footnote).foregroundStyle(.secondary).monospacedDigit()
+            Text(model.touched || !model.countdown ? "" : "No answer? In \(model.left) s it goes to a new Untitled project.")
+                .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Skip") { model.answer("skip") }.keyboardShortcut(.cancelAction)
             Button("Import") { let r = rows; if r.indices.contains(model.selected) { choose(r[model.selected]) } }
@@ -289,12 +291,10 @@ struct ContentView: View {
     }
 
     @ViewBuilder var progress: some View {
-        Header(image: appIcon, title: m.title ?? "Importing…", detail: m.detail ?? "Keep the card and the destination drive connected.")
-        VStack(alignment: .leading, spacing: 6) {
-            if let f = m.fraction { ProgressView(value: min(max(f, 0), 1)) } else { ProgressView().progressViewStyle(.linear) }
-            Text(model.stopping ? "Stopping…" : m.status ?? "").font(.footnote).foregroundStyle(.secondary).monospacedDigit()
-        }
+        Headline(title: model.stopping ? "Stopping…" : m.title ?? "Importing…", detail: m.detail ?? "Keep the card and the destination drive connected.")
+        if let f = m.fraction { ProgressView(value: min(max(f, 0), 1)) } else { ProgressView().progressViewStyle(.linear) }
         HStack {
+            Text(m.status ?? "").foregroundStyle(.secondary).monospacedDigit()
             Spacer()
             Button("Stop") { model.stopping = true; model.send("stop") }
                 .keyboardShortcut(.cancelAction).disabled(model.stopping)
@@ -310,7 +310,7 @@ struct ContentView: View {
             ForEach(model.finished) { f in
                 HStack(spacing: 8) {
                     Image(systemName: f.message.ok == true ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(f.message.ok == true ? .green : .yellow)
+                        .foregroundStyle(f.message.ok == true ? .green : .orange)
                     (Text(f.card).fontWeight(.medium) + Text("  ") + Text(f.message.short ?? f.message.title ?? "").foregroundStyle(.secondary))
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
@@ -335,23 +335,35 @@ struct ContentView: View {
         }
     }
 
+    /// Why the files weren't copied, when it's the same for all of them: said once, under the list.
+    var sameReason: String? {
+        let reasons = Set((m.failed ?? []).map(\.reason))
+        return reasons.count == 1 ? reasons.first : nil
+    }
+
     @ViewBuilder var finish: some View {
-        Header(image: m.ok == true ? symbol("checkmark.circle.fill", .green) : symbol("exclamationmark.triangle.fill", .yellow),
-               title: m.title ?? "", detail: m.detail ?? "")
+        HStack(alignment: .top, spacing: 16) {
+            ResultIcon(ok: m.ok == true)
+            Headline(title: m.title ?? "", detail: m.detail ?? "").frame(minHeight: 52)
+        }
         if let failed = m.failed, !failed.isEmpty {
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 7) {
                     ForEach(failed, id: \.self) { f in
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(f.name).font(.callout)
-                            Text(f.reason).font(.caption).foregroundStyle(.secondary)
+                            Text(f.name)
+                            if sameReason == nil { Text(f.reason).font(.caption).foregroundStyle(.secondary) }
                         }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading).padding(12)
             }
-            .frame(height: min(CGFloat(failed.count) * 42 + 16, 170))
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(height: min(CGFloat(failed.count) * (sameReason == nil ? 38 : 23) + 18, 170))
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        if let next = m.next {
+            Text([sameReason, next].compactMap { $0 }.joined(separator: " "))
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
         }
         switch model.ejects[m.eject ?? ""] ?? .idle {
         case .done:
@@ -370,18 +382,21 @@ struct ContentView: View {
                 }
             }
             Spacer()
-            let left = model.ejectable
+            // after a good import the next step is ejecting, so that's what Return does; after a problem it's nothing in particular
+            let left = model.ejectable, path = m.eject.flatMap { (model.ejects[$0] ?? .idle) == .done ? nil : $0 }
+            let ejectNext = m.ok == true && (left.count > 1 || path != nil)
+            Button(m.ok == true ? "Done" : "Close") { exit(0) }.keyboardShortcut(m.ok == true && !ejectNext ? .defaultAction : .cancelAction)
             if left.count > 1 {
                 Button { model.ejectAll() } label: { Label("Eject All", systemImage: "eject") }
-                    .help("Eject all \(left.count) cards")
-            } else if let path = m.eject, (model.ejects[path] ?? .idle) != .done {
+                    .keyboardShortcut(ejectNext ? .defaultAction : nil).help("Eject all \(left.count) cards")
+            } else if let path {
                 Button { model.eject(path) } label: {
                     Label(model.ejects[path] == .ejecting ? "Ejecting…" : "Eject", systemImage: "eject")
                 }
+                .keyboardShortcut(ejectNext ? .defaultAction : nil)
                 .disabled(model.ejects[path] == .ejecting)
                 .help("Eject “\(cardName)”")
             }
-            Button("Done") { exit(0) }.keyboardShortcut(.defaultAction)
         }
         .controlSize(.large)
     }
@@ -487,12 +502,12 @@ func runUI(demo: String?) {
     c.start()
     if let demo {
         let samples = [
-            "ask": #"{"type":"ask","card":"A003CDH3","summary":"14 new clips · 86.2 GB · 9 MP4, 5 X-OCN · shot Dec 18, 2026","seconds":60,"prefix":"2026-12-18_","untitled":"2026-12-18_Untitled-A003CDH3","projects":["2026-12-18_Lakeside-Wedding","2026-12-10_Sneaker-Spec-Ad","2026-11-22_Night-Market-Short-Doc"],"recent":[{"name":"2026-12-18_Lakeside-Wedding","when":\#(Date().timeIntervalSince1970 - 2400)},{"name":"2026-12-10_Sneaker-Spec-Ad","when":\#(Date().timeIntervalSince1970 - 345600)},{"name":"2026-11-22_Night-Market-Short-Doc","when":\#(Date().timeIntervalSince1970 - 2300000)}],"current":{"name":"2026-12-18_Lakeside-Wedding","cards":2,"when":\#(Date().timeIntervalSince1970 - 2400)},"thumbs":[{"path":"/x/C0001.MP4","name":"C0001.MP4"},{"path":"/x/C0004.MP4","name":"C0004.MP4"},{"path":"/x/A003C001.MXF","name":"A003C001.MXF"},{"path":"/x/A003C003.MXF","name":"A003C003.MXF"},{"path":"/x/C0009.MP4","name":"C0009.MP4"}],"more":9}"#,
-            "progress": #"{"type":"progress","title":"Importing 8 Clips and 20 Photos","detail":"2026-12-18_Lakeside-Wedding","fraction":0.42,"status":"12 of 28 · 412 MB/s · about 3 minutes left"}"#,
-            "done": #"{"type":"finish","ok":true,"title":"Import Complete","detail":"8 clips and 20 photos were copied to “External SSD” and “Backup SSD” and checked. It’s safe to eject “A001”.","folder":"/tmp","eject":"/Volumes/A001","card":"A001","short":"8 clips and 20 photos copied and checked"}"#,
-            "failed": #"{"type":"finish","ok":false,"title":"Some Files Weren’t Copied","detail":"Don’t format “A001” yet. 6 clips were copied and checked. To copy the rest, connect the card again.","folder":"/tmp","eject":"/Volumes/A001","card":"A001","short":"2 files not copied","failed":[{"name":"C0007.MP4","reason":"The card was disconnected."},{"name":"C0008.MP4","reason":"The card was disconnected."}]}"#]
+            "ask": #"{"type":"ask","card":"A003CDH3","summary":"14 clips · 86.2 GB","about":"9 MP4, 5 X-OCN · shot Dec 18, 2026","seconds":60,"prefix":"2026-12-18_","untitled":"2026-12-18_Untitled-A003CDH3","projects":["2026-12-18_Lakeside-Wedding","2026-12-10_Sneaker-Spec-Ad","2026-11-22_Night-Market-Short-Doc"],"recent":[{"name":"2026-12-18_Lakeside-Wedding","when":\#(Date().timeIntervalSince1970 - 2400)},{"name":"2026-12-10_Sneaker-Spec-Ad","when":\#(Date().timeIntervalSince1970 - 345600)},{"name":"2026-11-22_Night-Market-Short-Doc","when":\#(Date().timeIntervalSince1970 - 2300000)}],"current":{"name":"2026-12-18_Lakeside-Wedding","cards":2,"when":\#(Date().timeIntervalSince1970 - 2400)},"thumbs":[{"path":"/x/C0001.MP4","name":"C0001.MP4"},{"path":"/x/C0004.MP4","name":"C0004.MP4"},{"path":"/x/A003C001.MXF","name":"A003C001.MXF"},{"path":"/x/A003C003.MXF","name":"A003C003.MXF"},{"path":"/x/C0009.MP4","name":"C0009.MP4"},{"path":"/x/C0012.MP4","name":"C0012.MP4"}]}"#,
+            "progress": #"{"type":"progress","title":"About 2 minutes left","detail":"A001 to Lakeside Wedding","fraction":0.42,"status":"12 of 28 files · 412 MB/s"}"#,
+            "done": #"{"type":"finish","ok":true,"title":"A001 is safe to format","detail":"8 clips and 20 photos were copied to “External SSD” and “Backup SSD” and checked.","folder":"/tmp","eject":"/Volumes/A001","card":"A001","short":"8 clips and 20 photos copied and checked"}"#,
+            "failed": #"{"type":"finish","ok":false,"title":"Don’t format A001 yet","detail":"2 files weren’t copied. 6 clips were copied and checked.","next":"Connect the card again and Unload copies just what’s missing.","folder":"/tmp","eject":"/Volumes/A001","card":"A001","short":"2 files not copied","failed":[{"name":"C0007.MP4","reason":"The card was disconnected."},{"name":"C0008.MP4","reason":"The card was disconnected."}]}"#]
         guard let sample = samples[demo].flatMap(decode) else {
-            print("Unknown screen “\(demo)”. Try: welcome, ready, settings, folders, cameras, advanced, \(samples.keys.sorted().joined(separator: ", "))")
+            print("Unknown screen “\(demo)”. Try: welcome, ready, settings, projects, folders, cameras, apps, advanced, \(samples.keys.sorted().joined(separator: ", "))")
             exit(2)
         }
         c.model.receive(sample)

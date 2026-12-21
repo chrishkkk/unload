@@ -8,7 +8,7 @@ import AppKit
 //   --notify title body   posts a notification
 //   --install-agent       start automatically whenever a drive is connected
 //   --remove-agent        stop doing that
-//   --demo screen         shows a screen with sample data (welcome, ready, settings, folders, cameras, advanced,
+//   --demo screen         shows a screen with sample data (welcome, ready, settings, projects, folders, cameras, apps, advanced,
 //                         ask, progress, done, failed)
 
 signal(SIGPIPE, SIG_IGN)
@@ -22,7 +22,8 @@ case "--demo":
     case "welcome": runSettings(step: .welcome)
     case "ready": runSettings(step: .ready)
     case "settings": runSettings(step: .settings)
-    case "folders", "cameras", "advanced": runSettings(step: .settings, pane: SettingsView.Pane(rawValue: arg(2)))
+    case "folders": runSettings(step: .settings, tab: .projects, editingFolders: true)
+    case "projects", "cameras", "apps", "advanced": runSettings(step: .settings, tab: SettingsView.Tab(rawValue: arg(2))!)
     default: runUI(demo: arg(2))
     }
 case "--notify": notify(arg(2), arg(3))

@@ -7,14 +7,14 @@ struct RootView: View {
     enum Step { case welcome, ready, settings }
     @ObservedObject var s: Settings
     @State var step: Step
-    let sheet: SettingsView.Pane?
+    let tab: SettingsView.Tab, editingFolders: Bool
 
     var body: some View {
         Group {
             switch step {
             case .welcome: WelcomeView(s: s) { step = .ready }
             case .ready: ReadyView(s: s) { step = .settings }
-            case .settings: SettingsView(s: s, pane: sheet)
+            case .settings: SettingsView(s: s, tab: tab, editingFolders: editingFolders)
             }
         }
         .onChange(of: step) { DispatchQueue.main.async { NSApp.windows.first { $0.isVisible }?.center() } }
@@ -80,7 +80,7 @@ struct ReadyView: View {
     let openSettings: () -> Void
     var body: some View {
         VStack(spacing: 0) {
-            Image(systemName: "checkmark.circle.fill").font(.system(size: 72)).foregroundStyle(.white, .green).padding(.top, 32)
+            ResultIcon(ok: true, size: 76).padding(.top, 32)
             Text("You’re All Set").font(.system(size: 26, weight: .bold)).padding(.top, 14)
             Text("Connect a camera card to try it. Your media will go to “\(s.place.title)”.")
                 .font(.title3).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.top, 6)
@@ -113,13 +113,13 @@ struct ReadyView: View {
     }
 }
 
-func runSettings(step: RootView.Step? = nil, pane: SettingsView.Pane? = nil) {
+func runSettings(step: RootView.Step? = nil, tab: SettingsView.Tab = .general, editingFolders: Bool = false) {
     let app = NSApplication.shared
     app.setActivationPolicy(.regular)
     makeMenu(withAppMenu: true)
     if step == nil { requireInstalledCopy(); Agent.repairIfMoved() }
     let s = Settings()
-    let host = NSHostingController(rootView: RootView(s: s, step: step ?? (s.destination.isEmpty ? .welcome : .settings), sheet: pane))
+    let host = NSHostingController(rootView: RootView(s: s, step: step ?? (s.destination.isEmpty ? .welcome : .settings), tab: tab, editingFolders: editingFolders))
     host.sizingOptions = [.preferredContentSize]
     let window = NSWindow(contentViewController: host)
     window.styleMask = [.titled, .closable, .miniaturizable]

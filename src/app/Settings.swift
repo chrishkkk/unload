@@ -179,15 +179,6 @@ final class Settings: ObservableObject {
                 set: { on in if on { self.enabled.insert(id) } else { self.enabled.remove(id) } })
     }
 
-    var camerasSummary: String {
-        let names = cameras.filter { enabled.contains($0.id) }.map(\.name)
-        switch names.count {
-        case 0: return "None"
-        case 1, 2: return names.joined(separator: " and ")
-        default: return "\(names[0]), \(names[1]) and \(names.count - 2) more"
-        }
-    }
-
     var autoStart: Binding<Bool> {
         Binding(get: { self.agentOn }, set: { on in
             self.agentError = nil

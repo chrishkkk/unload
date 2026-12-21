@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2 (2026-12-20)
+
+- **A clearer import window.** Bigger thumbnails, projects listed by name with the date underneath, and the time left up front while it copies.
+- **You know right away if a card is safe.** The result now says "A001 is safe to format" or "Don't format A001 yet" in large type, with new icons.
+- **Return ejects the card** when an import is done. Esc closes the window.
+- **Settings in tabs:** General, Projects, Cameras, Editing Apps and Advanced.
+
 ## 1.1 (2026-12-20)
 
 - **Faster with a big archive.** Unload remembers what's in each project folder and only looks again in folders that changed, so it's ready to ask about a card sooner, especially on spinning drives and network storage. Every clip is still checked on the drive before it's skipped.

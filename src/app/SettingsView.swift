@@ -78,12 +78,13 @@ struct FolderPreview: View {
 
 /// A folder, the drive it's on and its free space, with a Change… button.
 struct PlaceRow: View {
-    let place: Settings.Place, path: String, change: () -> Void
+    let name: String, place: Settings.Place, path: String, change: () -> Void
     var body: some View {
         HStack(spacing: 10) {
             Image(nsImage: place.icon).resizable().frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 1) {
-                Text(place.title).lineLimit(1).truncationMode(.middle)
+                Text(name)
+                Text(place.title).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 Text(place.detail).font(.callout).foregroundStyle(place.warning ? .orange : .secondary).lineLimit(2)
             }
             .help(path.isEmpty ? "" : pretty(path))
@@ -94,12 +95,30 @@ struct PlaceRow: View {
 }
 
 struct SettingsView: View {
-    enum Pane: String, Identifiable { case folders, cameras, advanced; var id: String { rawValue } }
+    enum Tab: String, CaseIterable, Identifiable {
+        case general, projects, cameras, apps, advanced
+        var id: String { rawValue }
+        var title: String { self == .apps ? "Editing Apps" : rawValue.capitalized }
+    }
     @ObservedObject var s: Settings
-    @State var pane: Pane?
+    @State var tab = Tab.general
+    @State var editingFolders = false
 
     var body: some View {
         VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(Array(Tab.allCases.enumerated()), id: \.element) { i, t in
+                    Button { tab = t } label: {
+                        Text(t.title).fontWeight(.medium).padding(.horizontal, 13).padding(.vertical, 7)
+                            .background(tab == t ? AnyShapeStyle(.quaternary) : AnyShapeStyle(.clear), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: .command)
+                    .accessibilityAddTraits(tab == t ? .isSelected : [])
+                }
+            }
+            .padding(.top, 14)
             Form {
                 if let problem = s.problem {
                     Section { Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red) }
@@ -118,113 +137,124 @@ struct SettingsView: View {
                         .padding(.vertical, 2)
                     }
                 }
-                Section {
-                    HStack(spacing: 14) {
-                        Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 46, height: 46)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Automatic Import").font(.headline)
-                            Text(s.agentOn ? "On. Connect a camera card and Unload starts by itself."
-                                           : "Off. Connecting a card won’t do anything.")
-                                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer()
-                        Toggle("Automatic Import", isOn: s.autoStart).labelsHidden().toggleStyle(.switch)
-                    }
-                    .padding(.vertical, 4)
-                    if let e = s.agentError { Text(e).font(.callout).foregroundStyle(.red) }
-                }
-
-                Section("Projects Go To") {
-                    PlaceRow(place: s.place, path: s.destination) { s.chooseDestination() }
-                    Toggle(isOn: s.backupOn) {
-                        Text("Back up to a second drive")
-                        Text("Everything is copied to both drives at once, and both copies are checked.")
-                    }
-                    if !s.backup.isEmpty {
-                        PlaceRow(place: s.backupPlace, path: s.backup) { s.chooseBackup() }
-                    }
-                }
-
-                Section {
-                    Picker(selection: $s.dateFormat) {
-                        ForEach(Settings.dateFormats, id: \.self) { Text(Settings.pattern($0)).tag($0) }
-                    } label: {
-                        Text("Folder name")
-                        Text("“My-Project” is the name you type when a card is connected.")
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("Each new project looks like this:")
-                            Spacer()
-                            Button("Edit Folders…") { pane = .folders }
-                        }
-                        FolderPreview(s: s)
-                    }
-                    Toggle(isOn: $s.dayFolders) {
-                        Text("Separate folder for each shoot day")
-                        Text("Media shot on different days goes in its own dated folder.")
-                    }
-                } header: { Text("New Projects") }
-
-                Section {
-                    LabeledContent("Cameras") {
-                        HStack {
-                            Text(s.camerasSummary).foregroundStyle(.secondary).lineLimit(1)
-                            Button("Choose…") { pane = .cameras }
-                        }
-                    }
-                    Picker(selection: $s.shootHours) {
-                        ForEach(Settings.shootChoices, id: \.0) { Text($0.1).tag($0.0) }
-                    } label: {
-                        Text("Suggest the last project for")
-                        Text("The next card of the same shoot goes in with one press of Return.")
-                    }
-                    Picker("If you don’t answer", selection: $s.autoSeconds) {
-                        ForEach(Settings.waitChoices, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    Toggle(isOn: $s.copyExtras) {
-                        Text("Copy metadata and proxies")
-                        Text("Camera XML, drone GPS logs and low-res proxies are copied next to each clip.")
-                    }
-                } header: { Text("When a Card Is Connected") } footer: {
-                    Text("Unload asks which project a card is for. If you’re away, it goes into a new “Untitled” project so nothing is missed.")
-                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
-
-                Section("After Importing") {
-                    Toggle(isOn: $s.resolveProject) {
-                        Text("Add clips to DaVinci Resolve")
-                        Text(s.resolveInstalled
-                             ? "Opens a Resolve project with the same name, with clips sorted into bins and proxies linked."
-                             : "DaVinci Resolve isn’t installed on this Mac.")
-                    }
-                    .disabled(!s.resolveInstalled && !s.resolveProject)
-                    Toggle(isOn: $s.lightroom) {
-                        Text("Open photos in Lightroom")
-                        Text(s.lightroomName.map { "\($0) opens with the new photos, ready to add with one click." }
-                             ?? "Lightroom isn’t installed on this Mac.")
-                    }
-                    .disabled(s.lightroomName == nil && !s.lightroom)
+                switch tab {
+                case .general: general
+                case .projects: projects
+                case .cameras: cameras
+                case .apps: apps
+                case .advanced: AdvancedSections(s: s)
                 }
             }
             .formStyle(.grouped)
-            HStack {
-                Text("Unload never deletes or formats anything on your cards.")
-                    .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("Advanced…") { pane = .advanced }
-            }
-            .padding(.horizontal, 24).padding(.top, 8).padding(.bottom, 18)
+            // as tall as the tab's rows; it scrolls when they don't fit on the screen
+            .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 900) - 140)
+            .fixedSize(horizontal: false, vertical: true)
+            Text("Unload never deletes or formats anything on your cards.")
+                .font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 24).padding(.bottom, 18)
         }
-        // tall enough for every row, with no empty space at the bottom; it scrolls on small screens
-        .frame(width: 540, height: min(990 + 27 * CGFloat(FolderPreview.rows(s)) + (s.backup.isEmpty ? 0 : 80) + (s.update == nil ? 0 : 76),
-                                       (NSScreen.main?.visibleFrame.height ?? 900) - 40))
-        .sheet(item: $pane) { p in
-            switch p {
-            case .folders: FoldersSheet(s: s)
-            case .cameras: CamerasSheet(s: s)
-            case .advanced: AdvancedSheet(s: s)
+        .frame(width: 560)
+        .sheet(isPresented: $editingFolders) { FoldersSheet(s: s) }
+    }
+
+    @ViewBuilder var general: some View {
+        Section {
+            HStack(spacing: 14) {
+                Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 46, height: 46)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Automatic Import").font(.headline)
+                    Text(s.agentOn ? "On. Connect a camera card and Unload starts by itself."
+                                   : "Off. Connecting a card won’t do anything.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer()
+                Toggle("Automatic Import", isOn: s.autoStart).labelsHidden().toggleStyle(.switch)
             }
+            .padding(.vertical, 4)
+            if let e = s.agentError { Text(e).font(.callout).foregroundStyle(.red) }
+        }
+
+        Section {
+            PlaceRow(name: "Projects go to", place: s.place, path: s.destination) { s.chooseDestination() }
+            Toggle(isOn: s.backupOn) {
+                Text("Back up to a second drive")
+                Text("Everything is copied to both drives at once, and both copies are checked.")
+            }
+            if !s.backup.isEmpty {
+                PlaceRow(name: "Backup goes to", place: s.backupPlace, path: s.backup) { s.chooseBackup() }
+            }
+        }
+        Section {
+            Picker(selection: $s.shootHours) {
+                ForEach(Settings.shootChoices, id: \.0) { Text($0.1).tag($0.0) }
+            } label: {
+                Text("Suggest the last project for")
+                Text("The next card of the same shoot goes in with one press of Return.")
+            }
+            Picker(selection: $s.autoSeconds) {
+                ForEach(Settings.waitChoices, id: \.0) { Text($0.1).tag($0.0) }
+            } label: {
+                Text("If you don’t answer")
+                Text("The card goes into a new “Untitled” project, so nothing is missed.")
+            }
+        }
+    }
+
+    @ViewBuilder var projects: some View {
+        Section {
+            Picker(selection: $s.dateFormat) {
+                ForEach(Settings.dateFormats, id: \.self) { Text(Settings.pattern($0)).tag($0) }
+            } label: {
+                Text("Folder name")
+                Text("“My-Project” is the name you type when a card is connected.")
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Each new project looks like this:")
+                    Spacer()
+                    Button("Edit Folders…") { editingFolders = true }
+                }
+                FolderPreview(s: s)
+            }
+            Toggle(isOn: $s.dayFolders) {
+                Text("Separate folder for each shoot day")
+                Text("Media shot on different days goes in its own dated folder.")
+            }
+        }
+    }
+
+    @ViewBuilder var cameras: some View {
+        Section {
+            ForEach(s.cameras) { cam in
+                Toggle(isOn: s.camera(cam.id)) { Text(cam.name); Text(cam.about) }
+            }
+        } footer: {
+            Text("Unload only reacts to drives that look like a card from one of these. You can add your own camera in config.json; see the README.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Section {
+            Toggle(isOn: $s.copyExtras) {
+                Text("Copy metadata and proxies")
+                Text("Camera XML, drone GPS logs and low-res proxies are copied next to each clip.")
+            }
+        }
+    }
+
+    @ViewBuilder var apps: some View {
+        Section {
+            Toggle(isOn: $s.resolveProject) {
+                Text("Add clips to DaVinci Resolve")
+                Text(s.resolveInstalled
+                     ? "Opens a Resolve project with the same name, with clips sorted into bins and proxies linked."
+                     : "DaVinci Resolve isn’t installed on this Mac.")
+            }
+            .disabled(!s.resolveInstalled && !s.resolveProject)
+            Toggle(isOn: $s.lightroom) {
+                Text("Open photos in Lightroom")
+                Text(s.lightroomName.map { "\($0) opens with the new photos, ready to add with one click." }
+                     ?? "Lightroom isn’t installed on this Mac.")
+            }
+            .disabled(s.lightroomName == nil && !s.lightroom)
         }
     }
 }
@@ -292,77 +322,55 @@ struct FoldersSheet: View {
     }
 }
 
-struct CamerasSheet: View {
-    @ObservedObject var s: Settings
-    var body: some View {
-        Form {
-            Section {
-                ForEach(s.cameras) { cam in
-                    Toggle(isOn: s.camera(cam.id)) { Text(cam.name); Text(cam.about) }
-                }
-            } footer: {
-                Text("Unload only reacts to drives that look like a card from one of these. You can add your own camera in config.json; see the README.")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .modifier(Sheet(title: "Cameras"))
-        .frame(width: 480, height: 650)
-    }
-}
-
-struct AdvancedSheet: View {
+struct AdvancedSections: View {
     @ObservedObject var s: Settings
     @State var checking: String?
     var body: some View {
-        Form {
-            Section {
-                Stepper(value: $s.spareGB, in: 0...1000) {
-                    Text("Keep \(s.spareGB) GB free")
-                    Text("Unload won’t fill your drive past this.")
-                }
-            }
-            Section {
-                LabeledContent {
-                    HStack {
-                        if !s.logFolder.isEmpty { Button("Reset") { s.logFolder = "" } }
-                        Button("Choose…") {
-                            if let p = s.pickFolder(s.logFolder, message: "Choose where import logs should go.") { s.logFolder = p }
-                        }
-                    }
-                } label: {
-                    Text("Import logs")
-                    Text(s.logFolder.isEmpty ? "Saved inside each project folder" : pretty(s.logFolder))
-                        .lineLimit(1).truncationMode(.middle).help(s.logFolder)
-                }
-            } footer: {
-                Text("A spreadsheet (CSV) of every clip copied, with its checksum.").font(.callout).foregroundStyle(.secondary)
-            }
-            Section {
-                LabeledContent {
-                    Button("Open") { NSWorkspace.shared.open(logFile) }
-                        .disabled(!FileManager.default.fileExists(atPath: logFile.path))
-                } label: {
-                    Text("Activity log")
-                    Text("What Unload did and when. Useful if something goes wrong.")
-                }
-                LabeledContent {
-                    Button("Check for Updates") {
-                        checking = "Checking…"
-                        Updates.latest { v in
-                            DispatchQueue.main.async {
-                                if let v, Updates.isNewer(v, than: version) { s.update = v; checking = "Unload \(v) is available." }
-                                else { checking = v == nil ? "Couldn’t reach GitHub. Check your connection." : "You’re up to date." }
-                            }
-                        }
-                    }
-                    .disabled(checking == "Checking…")
-                } label: {
-                    Text("Version \(version)")
-                    if let checking { Text(checking) }
-                }
+        Section {
+            Stepper(value: $s.spareGB, in: 0...1000) {
+                Text("Keep \(s.spareGB) GB free")
+                Text("Unload won’t fill your drive past this.")
             }
         }
-        .modifier(Sheet(title: "Advanced"))
-        .frame(width: 460, height: 400)
+        Section {
+            LabeledContent {
+                HStack {
+                    if !s.logFolder.isEmpty { Button("Reset") { s.logFolder = "" } }
+                    Button("Choose…") {
+                        if let p = s.pickFolder(s.logFolder, message: "Choose where import logs should go.") { s.logFolder = p }
+                    }
+                }
+            } label: {
+                Text("Import logs")
+                Text(s.logFolder.isEmpty ? "Saved inside each project folder" : pretty(s.logFolder))
+                    .lineLimit(1).truncationMode(.middle).help(s.logFolder)
+            }
+        } footer: {
+            Text("A spreadsheet (CSV) of every clip copied, with its checksum.").font(.callout).foregroundStyle(.secondary)
+        }
+        Section {
+            LabeledContent {
+                Button("Open") { NSWorkspace.shared.open(logFile) }
+                    .disabled(!FileManager.default.fileExists(atPath: logFile.path))
+            } label: {
+                Text("Activity log")
+                Text("What Unload did and when. Useful if something goes wrong.")
+            }
+            LabeledContent {
+                Button("Check for Updates") {
+                    checking = "Checking…"
+                    Updates.latest { v in
+                        DispatchQueue.main.async {
+                            if let v, Updates.isNewer(v, than: version) { s.update = v; checking = "Unload \(v) is available." }
+                            else { checking = v == nil ? "Couldn’t reach GitHub. Check your connection." : "You’re up to date." }
+                        }
+                    }
+                }
+                .disabled(checking == "Checking…")
+            } label: {
+                Text("Version \(version)")
+                if let checking { Text(checking) }
+            }
+        }
     }
 }

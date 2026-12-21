@@ -31,7 +31,7 @@ card connected
 | `src/app/ImportWindow.swift` | `--ui`: the ask / progress / finished window, including Eject. |
 | `src/app/Onboarding.swift` | The app window: welcome, "You're All Set", then Settings. |
 | `src/app/Settings.swift` | The settings model; reads and writes `config.json`. |
-| `src/app/SettingsView.swift` | The Settings screen and its Folders / Cameras / Advanced sheets. |
+| `src/app/SettingsView.swift` | The Settings screen: its five tabs and the Edit Folders sheet. |
 | `src/app/Agent.swift` | Turns automatic import on and off (writes the LaunchAgent, runs `launchctl`). |
 | `src/app/Updates.swift` | Checks GitHub for a newer release: the Settings banner, Check for Updates, and the once-a-day notification. |
 | `src/app/Shared.swift` | Paths and small helpers. |
@@ -54,11 +54,11 @@ Importer → window (stdin):
 
 | `type` | Fields |
 |---|---|
-| `ask` | `card`, `summary`, `seconds` (0 = wait), `projects`, `prefix`, `untitled`, `recent` ([{`name`, `when`}]), `current` ({`name`, `cards`, `when`}, the shoot in progress), `thumbs` ([{`path`, `name`}], clips to preview), `more` |
+| `ask` | `card`, `summary`, `about` (formats and shoot date, shown on hover), `seconds` (0 = wait), `projects`, `prefix`, `untitled`, `recent` ([{`name`, `when`}]), `current` ({`name`, `cards`, `when`}, the shoot in progress), `thumbs` ([{`path`, `name`}], up to six files to preview) |
 | `progress` | `title`, `detail`, `fraction` (0–1), `status` |
-| `finish` | `ok`, `title`, `detail`, `folder`, `eject` (card path or null), `card`, `short` (the result in a few words), `failed` ([{`name`, `reason`}]) |
+| `finish` | `ok`, `title`, `detail`, `folder`, `eject` (card path or null), `card`, `short` (the result in a few words), `failed` ([{`name`, `reason`}]), `next` (what to do about a problem, or null) |
 
-The window makes the thumbnails itself from `thumbs` (first frame and length, with AVFoundation). The importer remembers the last project picked in `last_import.json` in the settings folder, and offers it as `current` for `shoot_hours`.
+The window shows a project folder like `2026-12-18_Lakeside-Wedding` as "Lakeside Wedding" with its date (`spoken` in `Shared.swift`); the messages always carry the real folder name. It makes the thumbnails itself from `thumbs` (first frame and length, with AVFoundation). The importer remembers the last project picked in `last_import.json` in the settings folder, and offers it as `current` for `shoot_hours`.
 
 Window → importer (stdout): `{"action": "new" | "existing" | "skip" | "timeout" | "stop", "value": "..."}`
 

@@ -64,7 +64,7 @@ class UnloadTest(unittest.TestCase):
         self.assertEqual(self.read(project, "Footage", "A001C001_x.mxf"), b"xocn one")
         self.assertEqual(self.read(project, "Footage", "C0001M01.XML"), b"sidecar")     # metadata is on by default
         self.assertTrue(any(f.startswith("Import Log") for f in os.listdir(os.path.join(self.dest, project))))
-        self.assertIn("Import Complete", out)
+        self.assertIn("A001 is safe to format", out)
         self.assertIn("No New Clips", self.run_import())     # second time: nothing new
 
     def test_action_cam_names_repeat(self):
@@ -224,15 +224,16 @@ class UnloadTest(unittest.TestCase):
             with open(os.path.join(root, "2026-12-18_Test-Shoot", "Footage", "C0001.MP4"), "rb") as f:
                 self.assertEqual(f.read(), b"mp4 one")
         self.assertIn("copied to", out)
-        self.assertIn("safe to eject", out)
+        self.assertIn("safe to format", out)
 
     def test_missing_backup_is_caught_up_later(self):
         backup = os.path.join(self.volumes, "BACKUP", "Projects")      # on a drive that isn't connected
         self.config({"backup_destination": backup})
         self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"x")
         out = self.run_import()
-        self.assertIn("Not Backed Up", out)
-        self.assertNotIn("safe to eject", out)
+        self.assertIn("Don’t format A001 yet", out)
+        self.assertIn("backup drive", out)
+        self.assertNotIn("safe to format", out)
         # now the backup is connected (an existing folder): only the backup copy is made
         os.makedirs(backup)
         out = self.run_import()
