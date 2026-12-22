@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 // Paths and small helpers used across the app.
 
@@ -9,6 +10,21 @@ let supportDir: URL = {
     return home.appendingPathComponent("Library/Application Support/Unload")
 }()
 let logFile = home.appendingPathComponent("Library/Logs/Unload.log")
+
+extension Color {
+    /// The system's grey, orange and green are too pale to read on a light window, so there they're darker.
+    static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light })
+    }
+    static let dim = adaptive(light: NSColor(white: 0.38, alpha: 1), dark: NSColor(white: 0.66, alpha: 1))
+    static let caution = adaptive(light: NSColor(srgbRed: 0.72, green: 0.31, blue: 0, alpha: 1), dark: .systemOrange)
+    static let good = adaptive(light: NSColor(srgbRed: 0.08, green: 0.48, blue: 0.2, alpha: 1), dark: .systemGreen)
+    /// The accent color, a little darker so small white text reads well on it.
+    static let selection = Color(nsColor: NSColor(name: nil) { _ in
+        let c = NSColor.controlAccentColor
+        return c.usingColorSpace(.sRGB)?.blended(withFraction: 0.14, of: .black) ?? c
+    })
+}
 
 func makeMenu(withAppMenu: Bool) {
     let menu = NSMenu()

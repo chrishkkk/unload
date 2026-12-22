@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.2.1 (2026-12-21)
+
+- **"Safe to format" now covers every clip on the card.** Clips that were on your drive already used to be skipped by name and size alone. Now they're compared with the card too, and copied again if they're different.
+- **Try Again.** If something goes wrong and the card is still in, pick up where it left off with one click, in the same project.
+- **Show in Finder keeps the window open,** so you can still eject.
+- **Fixed:** after pressing Stop, the next card in the same window stopped right away.
+- **Fixed:** deleting a tagged folder, like Photos, in Edit Folders made its tag jump to the project folder. Settings now just says where those files will go.
+- **Easier to read:** stronger colors in light mode, larger shortcut hints and larger eject buttons.
+
 ## 1.2 (2026-12-20)
 
 - **A clearer import window.** Bigger thumbnails, projects listed by name with the date underneath, and the time left up front while it copies.

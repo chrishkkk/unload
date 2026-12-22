@@ -6,7 +6,8 @@ import Foundation
 // It only ever READS the card: it never deletes, formats or overwrites anything.
 //
 // Test hooks (environment): UNLOAD_SUPPORT (settings folder), UNLOAD_VOLUMES (where drives are
-// found), UNLOAD_ANSWER (answer the question without a window; "SKIP" skips the card).
+// found), UNLOAD_ANSWER (answer the question without a window; "SKIP" skips the card), UNLOAD_WINDOW
+// (a program to run in place of the window).
 
 func logLine(_ parts: Any...) {
     let f = DateFormatter()
@@ -61,11 +62,17 @@ final class Window {
     private var input: FileHandle?
 
     var stop: Bool { stopped.get() }
+    /// Each import starts afresh: pressing Stop on one card mustn't stop the next.
+    func clearStop() { stopped.set(false) }
+    /// Cards whose Try Again was pressed since the last call.
+    private static let retried = Locked<[String]>([])
+    static var retryWaiting: Bool { !retried.get().isEmpty }
+    static func takeRetries() -> [String] { let r = retried.get(); if !r.isEmpty { retried.set([]) }; return r }
 
     init() {
         guard testAnswer == nil, let exe = Bundle.main.executablePath else { return }
         let p = Process(), toWindow = Pipe(), fromWindow = Pipe()
-        p.executableURL = URL(fileURLWithPath: exe)
+        p.executableURL = URL(fileURLWithPath: env["UNLOAD_WINDOW"] ?? exe)
         p.arguments = ["--ui"]
         p.standardInput = toWindow
         p.standardOutput = fromWindow
@@ -85,7 +92,11 @@ final class Window {
                 let line = buffer[buffer.startIndex..<i]
                 buffer.removeSubrange(buffer.startIndex...i)
                 guard let r = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { continue }
-                if r["action"] as? String == "stop" { stopped.set(true) } else { put(r) }
+                switch r["action"] as? String {
+                case "stop": stopped.set(true)
+                case "retry": Window.retried.set(Window.retried.get() + [r["value"] as? String ?? ""])
+                default: put(r)
+                }
             }
         }
         put(["action": "closed"])
@@ -365,14 +376,14 @@ final class Importer {
         return clips.sorted { ($0.mtime, $0.name) < ($1.mtime, $1.name) }
     }
 
-    /// Every clip already in a destination, wherever it was filed, with where one copy of it is.
+    /// Every clip already in a destination, wherever it was filed, with where its copies are.
     /// Folders that haven't changed since the last import aren't read again (see ScanIndex).
-    func alreadyThere(_ root: String) throws -> [Key: String] {
+    func alreadyThere(_ root: String) throws -> [Key: [String]] {
         let file = supportDir.appendingPathComponent("scans")
             .appendingPathComponent(SHA256.hash(data: Data(realPath(root).utf8)).prefix(8).map { String(format: "%02x", $0) }.joined() + ".json")
         let wanted = exts.sorted()
         var index = ScanIndex(root: root, exts: wanted, folders: [:])
-        var seen: [Key: String]
+        var seen: [Key: [String]]
         if let data = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(ScanIndex.self, from: data),
            saved.root == root, saved.exts == wanted, let s = try? scan(root, saved.folders, into: &index) {
             seen = s
@@ -385,8 +396,8 @@ final class Importer {
         return seen
     }
 
-    private func scan(_ root: String, _ before: [String: ScanIndex.Folder], into index: inout ScanIndex) throws -> [Key: String] {
-        var seen: [Key: String] = [:]
+    private func scan(_ root: String, _ before: [String: ScanIndex.Folder], into index: inout ScanIndex) throws -> [Key: [String]] {
+        var seen: [Key: [String]] = [:]
         let settled = Date().timeIntervalSince1970 - 5
         func walk(_ dir: String) throws {
             var st = stat()
@@ -408,17 +419,17 @@ final class Importer {
                 }
             }
             if keep { index.folders[dir] = folder }
-            for (name, size) in folder.clips { for k in keys(name, size) { seen[k] = join(dir, name) } }
+            for (name, size) in folder.clips { for k in keys(name, size) { seen[k, default: []].append(join(dir, name)) } }
             for sub in folder.subdirs { try walk(join(dir, sub)) }
         }
         try walk(root)
         return seen
     }
 
-    /// Whether a clip is already on a destination: the scan found it, and it's still there with the same size.
+    /// Where a clip seems to be on a destination already: the scan found it, and it's still there with the same size.
     /// (A saved scan can't see a file changed in place, so each one is looked at again before it's skipped.)
-    func has(_ seen: [Key: String], _ key: Key) -> Bool {
-        seen[key].map { fileSize($0) == key.size } ?? false
+    func copies(_ seen: [Key: [String]], _ key: Key) -> [String] {
+        (seen[key] ?? []).filter { fileSize($0) == key.size }
     }
 
     /// Whether a file named like `other` belongs to the clip named like `clip` (names without extensions):
@@ -551,10 +562,16 @@ final class Importer {
 
     // MARK: importing
 
+    /// A clip to copy, and the drives it still has to go to.
+    struct Work { let clip: Clip; var roots: [String]; let extras: [Extra] }
+    /// The project each connected card went to, for Try Again.
+    var projects: [String: String] = [:]
+
     /// Counts bytes copied and bytes checked, and keeps the window up to date.
     final class Progress {
-        let window: Window, n: Int, title: String, detail: String, todo: Int64
-        var did: Int64 = 0, clip = 1
+        let window: Window, title: String, detail: String
+        var n: Int, todo: Int64, did: Int64 = 0, clip = 1
+        var checking = false            // comparing clips that were there already
         let start = Date()
         var last = Date.distantPast
         init(_ window: Window, _ card: String, clips: [Clip], bytes: Int64, _ project: String) {
@@ -568,7 +585,7 @@ final class Importer {
             let now = Date()
             guard now.timeIntervalSince(last) >= 0.25 else { return }
             last = now
-            var status = "\(clip) of \(count(n, "file"))", title = title
+            var status = checking ? "Checking \(clip) of \(count(n, "file")) already there" : "\(clip) of \(count(n, "file"))", title = title
             let spent = now.timeIntervalSince(start)
             if spent > 2 && did > 0 {
                 status += String(format: " · %.0f MB/s", Double(did) / spent / 1e6)     // card and drives together
@@ -610,10 +627,15 @@ final class Importer {
     }
 
     /// Returns true when finished with this card, false to try again later (destination missing).
-    func importCard(_ vol: String) throws -> Bool {
+    /// again: the project of this card's last try, when Try Again was pressed. It isn't asked for again, and the card
+    /// is checked even when there's nothing left to copy.
+    func importCard(_ vol: String, retrying: Bool = false, again: String? = nil) throws -> Bool {
         let card = basename(vol)
         let clips = try findClips(vol)
-        if clips.isEmpty { return true }
+        if clips.isEmpty {
+            if retrying { showResult(false, "No Clips Found", "Unload couldn’t find any clips on “\(card)” this time.", card: vol) }
+            return true
+        }
         if dest.isEmpty {
             showResult(false, "Choose Where Clips Go", "Open Unload and choose a destination folder, then connect “\(card)” again.")
             return true
@@ -624,17 +646,22 @@ final class Importer {
         // which drives each clip still has to go to
         let seen = try alreadyThere(dest)
         let seenBackup = backupHere ? try alreadyThere(backup) : [:]
-        var plan: [(clip: Clip, roots: [String], extras: [Extra])] = []
+        var plan: [Work] = [], there: [(clip: Clip, root: String, copies: [String])] = []
         for c in clips {
             let key = Key(name: c.name.lowercased(), size: c.size)
-            let roots = (has(seen, key) ? [] : [dest]) + (backupHere && !has(seenBackup, key) ? [backup] : [])
-            if !roots.isEmpty { plan.append((c, roots, config.copyExtras ? extras(for: c, on: vol) : [])) }
+            var roots: [String] = []
+            for (root, seen) in [(dest, seen)] + (backupHere ? [(backup, seenBackup)] : []) {
+                let found = copies(seen, key)
+                if found.isEmpty { roots.append(root) } else { there.append((c, root, found)) }
+            }
+            if !roots.isEmpty { plan.append(Work(clip: c, roots: roots, extras: config.copyExtras ? extras(for: c, on: vol) : [])) }
         }
         let new = plan.map(\.clip)
         let old = clips.count - new.count
         logLine("\(card): \(clips.count) clips, \(old) already copied, \(new.count) new" + (backupHere ? " (with backup)" : ""))
-        if new.isEmpty {
-            notify("No New Clips", "Everything on “\(card)” is already in \(destName)" + (backupHere ? " and \(backupName)." : "."))
+        if new.isEmpty && again == nil {
+            let all = "Everything on “\(card)” is already in \(destName)" + (backupHere ? " and \(backupName)" : "") + ", going by name and size."
+            if retrying { showResult(false, "No New Clips", all, card: vol) } else { notify("No New Clips", all) }
             return true
         }
         for root in [dest] + (backupHere ? [backup] : []) {
@@ -652,13 +679,15 @@ final class Importer {
 
         let lower = card.lowercased()
         let tag = lower.hasPrefix("untitled") || lower.hasPrefix("no name") ? "Import" : card.replacing(#/[^\w-]+/#, with: "-")
-        let day = dateText(firstDay(new), fallback: false)
+        let day = dateText(firstDay(new.isEmpty ? clips : new), fallback: false)
         let fallback = day.isEmpty ? "Untitled-\(tag)" : "\(day)_Untitled-\(tag)"
         let window = sessionWindow()
-        guard let project = askProject(window, card, new, fallback) else {
+        window.clearStop()
+        guard let project = again ?? askProject(window, card, new, fallback) else {
             logLine(card, "skipped by user")
             return true
         }
+        projects[vol] = project
 
         let projectPath = join(dest, project)
         for root in [dest] + (backupHere ? [backup] : []) where !exists(join(root, project)) {
@@ -666,53 +695,110 @@ final class Importer {
         }
         // bytes to read: the card once, then each copy read back
         let work = plan.reduce(Int64(0)) { sum, p in sum + (p.clip.size + p.extras.reduce(0) { $0 + $1.size }) * Int64(1 + p.roots.count) }
+            + there.reduce(Int64(0)) { $0 + $1.clip.size * 2 }      // and what was there already: the card and the copy
         logLine("copying \(things(new)), \(gb(total(new))), to \(project)" + (backupHere ? " and its backup" : ""))
         let progress = Progress(window, card, clips: new, bytes: work, project)
         let awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Importing clips")
         defer { ProcessInfo.processInfo.endActivity(awake) }
         var copied: [Clip] = [], failed: [(String, String)] = [], rows: [[Any]] = [], forResolve: [Resolve.Item] = []
         var photos: [String] = []           // new photos on the main drive, for Lightroom
-        for (i, p) in plan.enumerated() {
-            let c = p.clip
-            progress.clip = i + 1
-            let before = progress.did
-            defer { progress.did = before + (c.size + p.extras.reduce(0) { $0 + $1.size }) * Int64(1 + p.roots.count) }
-            var folder = c.to == "audio" ? config.audioFolder : c.to == "photo" ? config.photoFolder : config.videoFolder
-            if config.dayFolders { folder = join(folder, dateText(c.mtime)) }
-            do {
-                let results = try copyVerified(c.path, to: p.roots.map { join(join(join($0, project), folder), c.name) }, tick: progress.add)
-                let saved = results[0].1
-                rows.append([c.name, c.size, String(saved.dropFirst(join(p.roots[0], project).count + 1)), results[0].0])
-                // the clip's metadata and proxies go next to it, wherever it was saved
-                var proxy: String?
-                for x in p.extras {
-                    let xr = try copyVerified(x.path, to: results.map { target(of: x, nextTo: $0.1) }, tick: progress.add)
-                    rows.append([x.name, x.size, String(xr[0].1.dropFirst(join(p.roots[0], project).count + 1)), xr[0].0])
-                    if x.proxy && p.roots[0] == dest { proxy = xr[0].1 }
-                }
-                copied.append(c)
-                if p.roots[0] == dest && c.to == "photo" { photos.append(saved) }
-                if p.roots[0] == dest && c.to != "photo" {
-                    forResolve.append(Resolve.Item(bins: folder.split(separator: "/").map(String.init), path: saved, proxy: proxy))
-                }
-                logLine("\(i + 1)/\(new.count) verified \(c.name)" + (basename(saved) == c.name ? "" : " as \(basename(saved))")
-                        + (p.extras.isEmpty ? "" : " with \(p.extras.count) extra files"))
-            } catch {
-                logLine("FAILED", c.name, plain(error))
-                rows.append([c.name, c.size, "", "FAILED: \(plain(error))"])
-                let why: String? = !exists(vol) ? "The card was disconnected." :
-                                   !isDir(dest) ? "\(destTitle) was disconnected." :
-                                   backupHere && !isDir(backup) ? "The backup drive \(backupName) was disconnected." :
-                                   error is Stopped ? "The import was stopped." : nil
-                failed.append((c.name, why ?? plain(error)))
-                if let why {
-                    failed += plan[(i + 1)...].map { ($0.clip.name, why) }
-                    break
+        var sums: [String: String] = [:]    // checksums of the card's files, by path
+        func copyAll(_ plan: [Work]) {
+            for (i, p) in plan.enumerated() {
+                let c = p.clip
+                progress.clip = i + 1
+                let before = progress.did
+                defer { progress.did = before + (c.size + p.extras.reduce(0) { $0 + $1.size }) * Int64(1 + p.roots.count) }
+                var folder = c.to == "audio" ? config.audioFolder : c.to == "photo" ? config.photoFolder : config.videoFolder
+                if config.dayFolders { folder = join(folder, dateText(c.mtime)) }
+                do {
+                    let results = try copyVerified(c.path, to: p.roots.map { join(join(join($0, project), folder), c.name) }, tick: progress.add)
+                    let saved = results[0].1
+                    if let sum = results.map(\.0).first(where: { $0 != "already there" }) { sums[c.path] = sum }
+                    rows.append([c.name, c.size, String(saved.dropFirst(join(p.roots[0], project).count + 1)), results[0].0])
+                    // the clip's metadata and proxies go next to it, wherever it was saved
+                    var proxy: String?
+                    for x in p.extras {
+                        let xr = try copyVerified(x.path, to: results.map { target(of: x, nextTo: $0.1) }, tick: progress.add)
+                        rows.append([x.name, x.size, String(xr[0].1.dropFirst(join(p.roots[0], project).count + 1)), xr[0].0])
+                        if x.proxy && p.roots[0] == dest { proxy = xr[0].1 }
+                    }
+                    copied.append(c)
+                    if p.roots[0] == dest && c.to == "photo" { photos.append(saved) }
+                    if p.roots[0] == dest && c.to != "photo" {
+                        forResolve.append(Resolve.Item(bins: folder.split(separator: "/").map(String.init), path: saved, proxy: proxy))
+                    }
+                    logLine("\(i + 1)/\(plan.count) verified \(c.name)" + (basename(saved) == c.name ? "" : " as \(basename(saved))")
+                            + (p.extras.isEmpty ? "" : " with \(p.extras.count) extra files"))
+                } catch {
+                    logLine("FAILED", c.name, plain(error))
+                    rows.append([c.name, c.size, "", "FAILED: \(plain(error))"])
+                    let why = interrupted(error)
+                    failed.append((c.name, why ?? plain(error)))
+                    if let why {
+                        failed += plan[(i + 1)...].map { ($0.clip.name, why) }
+                        break
+                    }
                 }
             }
         }
+        /// Why nothing more can be copied or checked, or nil when only this file is the problem.
+        func interrupted(_ error: Error?) -> String? {
+            !exists(vol) ? "The card was disconnected." :
+            !isDir(dest) ? "\(destTitle) was disconnected." :
+            backupHere && !isDir(backup) ? "The backup drive \(backupName) was disconnected." :
+            error is Stopped || window.stop ? "The import was stopped." : nil
+        }
+        copyAll(plan)
+
+        // Clips that were there already went by name and size. Compare them with the card too, before calling it safe
+        // to format: one that turns out to be different is copied after all.
+        var unchecked: [(String, String)] = [], different: [Work] = [], matched = Set<String>()
+        progress.checking = true
+        progress.n = there.count
+        for (i, t) in there.enumerated() {
+            let c = t.clip
+            progress.clip = i + 1
+            let before = progress.did
+            defer { progress.did = before + c.size * 2 }
+            do {
+                if let why = interrupted(nil) { throw ImportProblem(message: why) }
+                let sum = try sums[c.path] ?? readHash(c.path, tick: progress.add)
+                sums[c.path] = sum
+                let same = try t.copies.first { copy in
+                    do { return try readHash(copy, tick: progress.add) == sum }
+                    catch let e as Stopped { throw e }
+                    catch { logLine("could not read", copy, plain(error)); return false }     // no good as a copy
+                }
+                if let same {
+                    matched.insert(c.path)
+                    rows.append([c.name, c.size, String(same.dropFirst(t.root.count + 1)), sum])
+                } else if let why = interrupted(nil) {
+                    throw ImportProblem(message: why)
+                } else {
+                    logLine("\(c.name) is different from the copy that was there: copying it")
+                    if let i = different.firstIndex(where: { $0.clip.path == c.path }) { different[i].roots.append(t.root) }
+                    else { different.append(Work(clip: c, roots: [t.root], extras: config.copyExtras ? extras(for: c, on: vol) : [])) }
+                }
+            } catch {
+                logLine("NOT CHECKED", c.name, plain(error))
+                if !unchecked.contains(where: { $0.0 == c.name }) && !failed.contains(where: { $0.0 == c.name }) {
+                    unchecked.append((c.name, interrupted(error) ?? plain(error)))
+                }
+            }
+        }
+        different.forEach { matched.remove($0.clip.path) }
+        if !different.isEmpty {
+            progress.checking = false
+            progress.n = different.count
+            progress.todo += different.reduce(Int64(0)) { $0 + $1.clip.size * Int64(1 + $1.roots.count) }
+            copyAll(different)
+        }
+        let newly = Set(copied.map(\.path)), bad = Set((failed + unchecked).map(\.0))
+        let checked = clips.filter { matched.contains($0.path) && !newly.contains($0.path) && !bad.contains($0.name) }
+        logLine("\(matched.count) already there and the same as the card, \(different.count) different, \(unchecked.count) not checked")
         saveLog(project, projectPath, rows)
-        if !copied.isEmpty && project != fallback { remember(project) }     // an unanswered "Untitled" import isn't a shoot
+        if !copied.isEmpty && project != fallback && again == nil { remember(project) }     // an unanswered "Untitled" import isn't a shoot
 
         var afterNote = ""
         if config.resolveProject && !forResolve.isEmpty && !window.stop {
@@ -727,25 +813,34 @@ final class Importer {
         let were = { (n: Int) in n == 1 ? "was" : "were" }
         let done = copied.count
         let places = backupHere ? "\(destName) and \(backupName)" : destName
-        if !failed.isEmpty {
-            let some = done > 0 ? " \(things(copied)) \(were(done)) copied and checked." : ""
-            showResult(false, "Don’t format \(card) yet", "\(count(failed.count, "file")) \(were(failed.count))n’t copied.\(some)",
-                       failed: failed, next: "Connect the card again and Unload copies just what’s missing.",
+        // what went well, in a sentence or two
+        var good = done > 0 ? ["\(things(copied)) \(were(done)) copied to \(places) and checked."] : []
+        if !checked.isEmpty {
+            let one = checked.count == 1
+            good.append(done > 0 ? "\(things(checked)) already there \(one ? "matches" : "match") the card too."
+                                 : "\(things(checked)) already on \(places) \(one ? "matches" : "match") the card.")
+        }
+        if !failed.isEmpty || !unchecked.isEmpty {
+            var bad: [String] = []
+            if !failed.isEmpty { bad.append("\(count(failed.count, "file")) \(were(failed.count))n’t copied.") }
+            if !unchecked.isEmpty { bad.append("\(count(unchecked.count, "file")) already there \(were(unchecked.count))n’t compared with the card.") }
+            if done > 0 { bad.append("\(things(copied)) \(were(done)) copied and checked.") }
+            showResult(false, "Don’t format \(card) yet", bad.joined(separator: " "),
+                       failed: failed + unchecked,
+                       next: stillThere == nil ? "Connect the card again and Unload copies just what’s missing."
+                                               : "Click Try Again to pick up where it left off.",
                        folder: folder, window: window, card: stillThere,
-                       short: window.stop ? "Stopped, \(things(copied)) copied" : "\(count(failed.count, "file")) not copied")
+                       short: window.stop ? "Stopped, \(things(copied)) copied"
+                            : failed.isEmpty ? "\(count(unchecked.count, "file")) not checked" : "\(count(failed.count, "file")) not copied")
         } else if !backup.isEmpty && !backupHere {
             showResult(false, "Don’t format \(card) yet",
-                       "\(things(copied)) \(were(done)) copied to \(destName) and checked, but the backup drive \(backupName) isn’t connected." + afterNote,
-                       next: "Connect the backup drive and the card again to back them up.",
+                       (good + ["The backup drive \(backupName) isn’t connected."]).joined(separator: " ") + afterNote,
+                       next: stillThere == nil ? "Connect the backup drive and the card again to back them up."
+                                               : "Connect the backup drive, then click Try Again.",
                        folder: folder, window: window, card: stillThere, short: "Copied, not backed up yet")
         } else {
-            var detail = "\(things(copied)) \(were(done)) copied to \(places) and checked."
-            if old > 0 {
-                let newPaths = Set(new.map(\.path))
-                detail += " \(things(clips.filter { !newPaths.contains($0.path) })) already copied before \(were(old)) skipped."
-            }
-            showResult(true, "\(card) is safe to format", detail + afterNote, folder: folder, window: window, card: stillThere,
-                       short: "\(things(copied)) copied and checked")
+            showResult(true, "\(card) is safe to format", good.joined(separator: " ") + afterNote, folder: folder, window: window, card: stillThere,
+                       short: done > 0 ? "\(things(copied)) copied and checked" : "\(things(checked)) checked")
         }
         return true
     }
@@ -823,9 +918,23 @@ final class Importer {
             let present = cards()
             handled = handled.filter { present[$0.key] == $0.value }
             waiting.formIntersection(present.keys)
+            projects = projects.filter { present[$0.key] != nil }
+            var again: [String: String] = [:], retrying = Set<String>()
+            for vol in Window.takeRetries() {
+                if present[vol] == nil {
+                    showResult(false, "Don’t format \(basename(vol)) yet", "The card isn’t connected.",
+                               next: "Connect the card again and Unload copies just what’s missing.")
+                    continue
+                }
+                logLine("trying again:", basename(vol))
+                handled[vol] = nil
+                waiting.remove(vol)
+                retrying.insert(vol)
+                again[vol] = projects[vol]
+            }
             for (vol, ident) in present.sorted(by: { $0.key < $1.key }) where handled[vol] == nil {
                 do {
-                    if try importCard(vol) {
+                    if try importCard(vol, retrying: retrying.contains(vol), again: again[vol]) {
                         handled[vol] = ident
                     } else if !waiting.contains(vol) {
                         waiting.insert(vol)
@@ -835,11 +944,11 @@ final class Importer {
                 } catch {
                     handled[vol] = ident
                     logLine("ERROR", plain(error))
-                    showResult(false, "The Import Couldn’t Finish", "Don’t format “\(basename(vol))” yet. \(plain(error))", card: vol)
+                    showResult(false, "Don’t format \(basename(vol)) yet", "The import couldn’t finish. \(plain(error))", card: exists(vol) ? vol : nil)
                 }
             }
             if testAnswer != nil || (present.isEmpty && !Window.anyOpen) { return }
-            Thread.sleep(forTimeInterval: 5)        // stay until every card is ejected, watching for more
+            for _ in 0..<20 where !Window.retryWaiting { Thread.sleep(forTimeInterval: 0.25) }     // stay until every card is ejected, watching for more
         }
     }
 }

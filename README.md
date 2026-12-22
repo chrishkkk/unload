@@ -114,7 +114,7 @@ You'll see the time left and the speed. Press **Stop** any time; nothing half-co
 
 <p align="center"><img src="docs/screenshots/done.png" width="470" alt="A001 is safe to format, with Show in Finder, Done and Eject"></p>
 
-*Safe to format* means every file was copied **and checked**. Press **Return** to eject, then format the card in your camera like normal.
+*Safe to format* means every file on the card is on your drive **and checked**. If some clips were there already, Unload compares those with the card too before it says so. Press **Return** to eject, then format the card in your camera like normal.
 
 ### 5. Several cards? Same window
 
@@ -122,7 +122,7 @@ You'll see the time left and the speed. Press **Stop** any time; nothing half-co
 
 Plug in the next card whenever you like. It shows up in the same window, finished cards stay listed at the top with their own eject button, and the last one has **Eject All**.
 
-> **If something goes wrong** (say a card gets bumped out), Unload lists exactly which files didn't make it and tells you **not to format the card yet**. Plug it back in and it copies only what's missing.
+> **If something goes wrong** (say a card gets bumped out), Unload lists exactly which files didn't make it and tells you **not to format the card yet**. Plug it back in and it copies only what's missing. If the card is still in, just click **Try Again**.
 
 ---
 
@@ -247,7 +247,7 @@ In the pop-up, you never need the mouse:
 | **⌘1–⌘5** | Jump straight to a project in the list |
 | **Esc** | Skip this card |
 
-When an import is done, **Return** ejects the card and **Esc** closes the window.
+When an import is done, **Return** ejects the card and **Esc** closes the window. After a problem, **Return** tries again if the card is still in.
 
 ---
 
@@ -301,13 +301,14 @@ Your settings live in `~/Library/Application Support/Unload/config.json`. Add an
 | Nothing happens when I plug in a card | Open Unload and check **Automatic Import** is on and your camera is on in **Cameras**. Then check **System Settings → Privacy & Security → Files & Folders → Unload → Removable Volumes**. |
 | *"…isn't connected"* | Your projects folder (or backup) is on a drive that isn't plugged in. Plug it in and the import starts. |
 | *"Not Enough Space"* | Free up room on your drive, or pick a different projects folder. Unload always leaves 5 GB free (change it in **Settings → Advanced**). |
-| *"Don't format … yet"* | Some files weren't copied, or the backup drive wasn't plugged in. The window says which. Plug the card back in (and the backup drive, if that was it) and Unload copies only what's missing. |
+| *"Don't format … yet"* | Some files weren't copied, or the backup drive wasn't plugged in. The window says which. Connect the backup drive if that was it, then click **Try Again**, or plug the card back in if it came out. Unload copies only what's missing. |
 | Clips didn't show up in Resolve | Set **Preferences → System → General → External scripting using** to **Local** in Resolve. |
 
 <details>
 <summary><b>What a problem looks like</b></summary>
 <br>
 <p align="center"><img src="docs/screenshots/problem.png" width="470" alt="Don't format A001 yet, with the list of files"></p>
+<p align="center"><img src="docs/screenshots/try-again.png" width="470" alt="The same message with the card still in, and a Try Again button"></p>
 </details>
 
 The activity log is in **Settings → Advanced → Activity log**. If you're stuck, [open an issue](https://github.com/chrishkkk/unload/issues) with what it says.

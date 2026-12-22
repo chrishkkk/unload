@@ -60,11 +60,11 @@ Importer → window (stdin):
 
 The window shows a project folder like `2026-12-18_Lakeside-Wedding` as "Lakeside Wedding" with its date (`spoken` in `Shared.swift`); the messages always carry the real folder name. It makes the thumbnails itself from `thumbs` (first frame and length, with AVFoundation). The importer remembers the last project picked in `last_import.json` in the settings folder, and offers it as `current` for `shoot_hours`.
 
-Window → importer (stdout): `{"action": "new" | "existing" | "skip" | "timeout" | "stop", "value": "..."}`
+Window → importer (stdout): `{"action": "new" | "existing" | "skip" | "timeout" | "stop" | "retry", "value": "..."}`. `retry` is Try Again: its value is the card's path, and the card is imported again into the same project without asking.
 
 ## How a clip is copied
 
-1. Skip it if a file with the same name and size is already anywhere in the destination (also as `NAME_2`).
+1. Skip it if a file with the same name and size is already anywhere in the destination (also as `NAME_2`). When the copying is done, each skipped clip is read from the card and compared (SHA-256) with the copy that was there. One that turns out to be different is copied after all, and the card is only called safe to format when every clip matches. A card with nothing new isn't compared; it gets a "No New Clips" notification that doesn't say it's safe.
 2. Copy it to a hidden `.NAME.importing` file next to where it will end up, hashing (SHA-256) as it reads. The system cache is bypassed (`F_NOCACHE`).
 3. Flush it to the drive (`F_FULLFSYNC`), then read the copy back and compare the size and checksum.
 4. Only then give it its real name, with an atomic rename that never replaces a file (`RENAME_EXCL`; on drives that can't do that, such as exFAT, it checks first). If a *different* file already has the name, use `NAME_2`, `NAME_3`…

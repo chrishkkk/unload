@@ -100,6 +100,15 @@ final class Model: ObservableObject {
         }
     }
 
+    /// After a problem, with the card still in: import it again, into the same project.
+    func retry(_ path: String) {
+        send("retry", path)
+        stopping = false
+        m = Message(type: "progress", status: "Preparing…", title: "Trying Again", detail: URL(fileURLWithPath: path).lastPathComponent)
+        screen = .progress
+        onScreenChange()
+    }
+
     func ejectAll() { ejectable.forEach(eject) }
 }
 
@@ -110,7 +119,7 @@ struct ResultIcon: View {
     var body: some View {
         Circle().fill((ok ? Color.green : .orange).opacity(0.2)).frame(width: size, height: size)
             .overlay(Image(systemName: ok ? "checkmark" : "exclamationmark")
-                .font(.system(size: size * 0.46, weight: .semibold)).foregroundStyle(ok ? .green : .orange))
+                .font(.system(size: size * 0.46, weight: size < 30 ? .bold : .semibold)).foregroundStyle(ok ? Color.good : .caution))
             .accessibilityElement().accessibilityLabel(ok ? "Done" : "Problem")
     }
 }
@@ -120,7 +129,7 @@ struct Headline: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: 20, weight: .bold)).accessibilityAddTraits(.isHeader)
-            Text(detail).foregroundStyle(.secondary).monospacedDigit().textSelection(.enabled)
+            Text(detail).foregroundStyle(Color.dim).monospacedDigit().textSelection(.enabled)
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -213,7 +222,7 @@ struct ContentView: View {
 
     @ViewBuilder var ask: some View {
         let name = Text(m.card ?? "").font(.system(size: 20, weight: .bold)).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
-        let summary = Text(m.summary ?? "").foregroundStyle(.secondary).help(m.about ?? "")
+        let summary = Text(m.summary ?? "").foregroundStyle(Color.dim).help(m.about ?? "")
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .firstTextBaseline) { name.fixedSize(); Spacer(minLength: 12); summary.fixedSize() }
             VStack(alignment: .leading, spacing: 4) { name; summary }.frame(maxWidth: .infinity, alignment: .leading)
@@ -225,7 +234,7 @@ struct ContentView: View {
         }
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                Image(systemName: "magnifyingglass").foregroundStyle(Color.dim)
                 TextField("Project", text: $model.topic, prompt: Text("Search, or name a new project"))
                     .labelsHidden().textFieldStyle(.plain).font(.system(size: 14)).focused($topicFocused)
                     .onKeyPress(.downArrow) { move(1); return .handled }
@@ -244,15 +253,15 @@ struct ContentView: View {
                         Image(systemName: row.kind == .new ? "plus" : "folder").font(.system(size: 15)).frame(width: 22)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(row.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                            Text(row.note).font(.system(size: 12)).lineLimit(1).foregroundStyle(on ? Color.white.opacity(0.85) : .secondary)
+                            Text(row.note).font(.system(size: 12)).lineLimit(1).foregroundStyle(on ? .white : Color.dim)
                         }
                         Spacer(minLength: 8)
-                        Text(on ? "↩" : shortcutLabel(i, list)).font(.caption.monospaced())
-                            .foregroundStyle(on ? Color.white.opacity(0.85) : .secondary)
+                        Text(on ? "↩" : shortcutLabel(i, list)).font(.system(size: 13))
+                            .foregroundStyle(on ? .white : Color.dim)
                     }
                     .padding(.horizontal, 11).padding(.vertical, 7)
                     .foregroundStyle(on ? Color.white : Color.primary)
-                    .background(on ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    .background(on ? Color.selection : .clear, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                     .contentShape(Rectangle())
                     .onTapGesture { model.selected = i; choose(row) }
                     .help(row.name)
@@ -271,7 +280,7 @@ struct ContentView: View {
         .onAppear { topicFocused = true }
         HStack {
             Text(model.touched || !model.countdown ? "" : "No answer? In \(model.left) s it goes to a new Untitled project.")
-                .font(.system(size: 12)).foregroundStyle(.secondary).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 12)).foregroundStyle(Color.dim).monospacedDigit().fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("Skip") { model.answer("skip") }.keyboardShortcut(.cancelAction)
             Button("Import") { let r = rows; if r.indices.contains(model.selected) { choose(r[model.selected]) } }
@@ -294,7 +303,7 @@ struct ContentView: View {
         Headline(title: model.stopping ? "Stopping…" : m.title ?? "Importing…", detail: m.detail ?? "Keep the card and the destination drive connected.")
         if let f = m.fraction { ProgressView(value: min(max(f, 0), 1)) } else { ProgressView().progressViewStyle(.linear) }
         HStack {
-            Text(m.status ?? "").foregroundStyle(.secondary).monospacedDigit()
+            Text(m.status ?? "").foregroundStyle(Color.dim).monospacedDigit()
             Spacer()
             Button("Stop") { model.stopping = true; model.send("stop") }
                 .keyboardShortcut(.cancelAction).disabled(model.stopping)
@@ -306,33 +315,34 @@ struct ContentView: View {
 
     /// Cards finished earlier in this session, each with its own Eject.
     var finishedList: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 0) {
             ForEach(model.finished) { f in
                 HStack(spacing: 8) {
-                    Image(systemName: f.message.ok == true ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(f.message.ok == true ? .green : .orange)
-                    (Text(f.card).fontWeight(.medium) + Text("  ") + Text(f.message.short ?? f.message.title ?? "").foregroundStyle(.secondary))
+                    ResultIcon(ok: f.message.ok == true, size: 20)
+                    (Text(f.card).fontWeight(.medium) + Text("  ") + Text(f.message.short ?? f.message.title ?? "").foregroundStyle(Color.dim))
                         .lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 8)
                     if let path = f.message.eject { ejectControl(path) }
                 }
-                .font(.callout)
+                .font(.callout).frame(minHeight: 30)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 9)
+        .padding(.leading, 12).padding(.trailing, 8).padding(.vertical, 5)
         .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder func ejectControl(_ path: String) -> some View {
         switch model.ejects[path] ?? .idle {
         case .ejecting: ProgressView().controlSize(.small)
-        case .done: Text("Ejected").foregroundStyle(.secondary)
-        case .failed(let why): Image(systemName: "exclamationmark.circle").foregroundStyle(.red).help(why)
-            .onTapGesture { model.eject(path) }
+        case .done: Text("Ejected").foregroundStyle(Color.dim)
+        case .failed(let why): ejectButton(path, "exclamationmark.circle", help: why).foregroundStyle(.red)
         case .idle:
-            Button { model.eject(path) } label: { Image(systemName: "eject") }
-                .buttonStyle(.borderless).help("Eject “\(URL(fileURLWithPath: path).lastPathComponent)”")
+            ejectButton(path, "eject", help: "Eject “\(URL(fileURLWithPath: path).lastPathComponent)”").foregroundStyle(Color.dim)
         }
+    }
+    func ejectButton(_ path: String, _ symbol: String, help: String) -> some View {
+        Button { model.eject(path) } label: { Image(systemName: symbol).font(.system(size: 14)).frame(width: 28, height: 28).contentShape(Rectangle()) }
+            .buttonStyle(.plain).help(help).accessibilityLabel(help)
     }
 
     /// Why the files weren't copied, when it's the same for all of them: said once, under the list.
@@ -352,7 +362,7 @@ struct ContentView: View {
                     ForEach(failed, id: \.self) { f in
                         VStack(alignment: .leading, spacing: 1) {
                             Text(f.name)
-                            if sameReason == nil { Text(f.reason).font(.caption).foregroundStyle(.secondary) }
+                            if sameReason == nil { Text(f.reason).font(.caption).foregroundStyle(Color.dim) }
                         }
                     }
                 }
@@ -368,7 +378,7 @@ struct ContentView: View {
         switch model.ejects[m.eject ?? ""] ?? .idle {
         case .done:
             Label("“\(cardName)” was ejected. You can remove it now.", systemImage: "eject.circle.fill")
-                .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                .font(.callout).foregroundStyle(Color.dim).frame(maxWidth: .infinity, alignment: .leading)
         case .failed(let why):
             Label(why, systemImage: "exclamationmark.circle")
                 .font(.callout).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
@@ -377,12 +387,11 @@ struct ContentView: View {
         HStack {
             if let folder = m.folder {
                 Button("Show in Finder") {
-                    NSWorkspace.shared.open(URL(fileURLWithPath: folder))
-                    exit(0)
+                    NSWorkspace.shared.open(URL(fileURLWithPath: folder))     // the window stays, for Eject
                 }
             }
             Spacer()
-            // after a good import the next step is ejecting, so that's what Return does; after a problem it's nothing in particular
+            // after a good import the next step is ejecting, so that's what Return does; after a problem it's trying again
             let left = model.ejectable, path = m.eject.flatMap { (model.ejects[$0] ?? .idle) == .done ? nil : $0 }
             let ejectNext = m.ok == true && (left.count > 1 || path != nil)
             Button(m.ok == true ? "Done" : "Close") { exit(0) }.keyboardShortcut(m.ok == true && !ejectNext ? .defaultAction : .cancelAction)
@@ -397,6 +406,7 @@ struct ContentView: View {
                 .disabled(model.ejects[path] == .ejecting)
                 .help("Eject “\(cardName)”")
             }
+            if m.ok != true, let path { Button("Try Again") { model.retry(path) }.keyboardShortcut(.defaultAction) }
         }
         .controlSize(.large)
     }
@@ -412,7 +422,7 @@ struct ThumbTile: View {
             if let image {
                 Image(decorative: image, scale: 1).resizable().scaledToFill()
             } else {
-                Text((thumb.name as NSString).pathExtension.uppercased()).font(.caption2).foregroundStyle(.secondary)
+                Text((thumb.name as NSString).pathExtension.uppercased()).font(.caption2).foregroundStyle(Color.dim)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             if !length.isEmpty {
@@ -505,7 +515,7 @@ func runUI(demo: String?) {
             "ask": #"{"type":"ask","card":"A003CDH3","summary":"14 clips · 86.2 GB","about":"9 MP4, 5 X-OCN · shot Dec 18, 2026","seconds":60,"prefix":"2026-12-18_","untitled":"2026-12-18_Untitled-A003CDH3","projects":["2026-12-18_Lakeside-Wedding","2026-12-10_Sneaker-Spec-Ad","2026-11-22_Night-Market-Short-Doc"],"recent":[{"name":"2026-12-18_Lakeside-Wedding","when":\#(Date().timeIntervalSince1970 - 2400)},{"name":"2026-12-10_Sneaker-Spec-Ad","when":\#(Date().timeIntervalSince1970 - 345600)},{"name":"2026-11-22_Night-Market-Short-Doc","when":\#(Date().timeIntervalSince1970 - 2300000)}],"current":{"name":"2026-12-18_Lakeside-Wedding","cards":2,"when":\#(Date().timeIntervalSince1970 - 2400)},"thumbs":[{"path":"/x/C0001.MP4","name":"C0001.MP4"},{"path":"/x/C0004.MP4","name":"C0004.MP4"},{"path":"/x/A003C001.MXF","name":"A003C001.MXF"},{"path":"/x/A003C003.MXF","name":"A003C003.MXF"},{"path":"/x/C0009.MP4","name":"C0009.MP4"},{"path":"/x/C0012.MP4","name":"C0012.MP4"}]}"#,
             "progress": #"{"type":"progress","title":"About 2 minutes left","detail":"A001 to Lakeside Wedding","fraction":0.42,"status":"12 of 28 files · 412 MB/s"}"#,
             "done": #"{"type":"finish","ok":true,"title":"A001 is safe to format","detail":"8 clips and 20 photos were copied to “External SSD” and “Backup SSD” and checked.","folder":"/tmp","eject":"/Volumes/A001","card":"A001","short":"8 clips and 20 photos copied and checked"}"#,
-            "failed": #"{"type":"finish","ok":false,"title":"Don’t format A001 yet","detail":"2 files weren’t copied. 6 clips were copied and checked.","next":"Connect the card again and Unload copies just what’s missing.","folder":"/tmp","eject":"/Volumes/A001","card":"A001","short":"2 files not copied","failed":[{"name":"C0007.MP4","reason":"The card was disconnected."},{"name":"C0008.MP4","reason":"The card was disconnected."}]}"#]
+            "failed": #"{"type":"finish","ok":false,"title":"Don’t format A001 yet","detail":"2 files weren’t copied. 6 clips were copied and checked.","next":"Connect the card again and Unload copies just what’s missing.","folder":"/tmp","card":"A001","short":"2 files not copied","failed":[{"name":"C0007.MP4","reason":"The card was disconnected."},{"name":"C0008.MP4","reason":"The card was disconnected."}]}"#]
         guard let sample = samples[demo].flatMap(decode) else {
             print("Unknown screen “\(demo)”. Try: welcome, ready, settings, projects, folders, cameras, apps, advanced, \(samples.keys.sorted().joined(separator: ", "))")
             exit(2)

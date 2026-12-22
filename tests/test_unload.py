@@ -163,7 +163,7 @@ class UnloadTest(unittest.TestCase):
         with open(os.path.join(self.dest, "Earlier", "Footage", "C0001.MP4"), "wb") as f:
             f.write(b"one")
         out = self.run_import()
-        self.assertIn("1 clip already copied before was skipped", out)
+        self.assertIn("1 clip already there matches the card too", out)
         self.assertFalse(os.path.exists(os.path.join(self.dest, "2026-12-18_Test-Shoot", "Footage", "C0001.MP4")))
         self.assertEqual(self.read("2026-12-18_Test-Shoot", "Footage", "C0002.MP4"), b"two")
 
@@ -211,6 +211,73 @@ class UnloadTest(unittest.TestCase):
             with open(os.path.join(scans, name), "w") as f:
                 f.write("{not json")
         self.assertIn("No New Clips", self.run_import())
+
+    def test_same_name_and_size_but_different_is_copied_after_all(self):
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"one")
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0002.MP4", b"two")
+        os.makedirs(os.path.join(self.dest, "Earlier"))
+        with open(os.path.join(self.dest, "Earlier", "C0001.MP4"), "wb") as f:
+            f.write(b"0ne")                                     # the same name and size, but damaged
+        out = self.run_import()
+        self.assertIn("2 clips were copied", out)
+        self.assertNotIn("matches the card", out)
+        self.assertIn("safe to format", out)
+        self.assertEqual(self.read("2026-12-18_Test-Shoot", "Footage", "C0001.MP4"), b"one")
+        with open(os.path.join(self.dest, "Earlier", "C0001.MP4"), "rb") as f:
+            self.assertEqual(f.read(), b"0ne")                  # never touched
+
+    def test_any_matching_copy_is_enough(self):
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"one")
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0002.MP4", b"two")
+        for folder, data in (("A", b"0ne"), ("B", b"one"), ("C", b"1ne")):
+            os.makedirs(os.path.join(self.dest, folder))
+            with open(os.path.join(self.dest, folder, "C0001.MP4"), "wb") as f:
+                f.write(data)
+        self.assertIn("1 clip already there matches the card too", self.run_import())
+
+    def test_clip_that_cannot_be_compared_is_not_called_safe(self):
+        clip = self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"one")
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0002.MP4", b"two")
+        os.makedirs(os.path.join(self.dest, "Earlier"))
+        with open(os.path.join(self.dest, "Earlier", "C0001.MP4"), "wb") as f:
+            f.write(b"one")
+        os.chmod(clip, 0)
+        out = self.run_import()
+        self.assertIn("Don’t format A001 yet", out)
+        self.assertIn("1 file already there wasn’t compared", out)
+        self.assertNotIn("safe to format", out)
+
+    # ---------- the window ----------
+
+    def test_stop_then_try_again(self):
+        """A stand-in window presses Stop, then Try Again; the second try goes to the same project and finishes."""
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", b"one")
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0002.MP4", b"two")
+        window, seen = os.path.join(self.tmp.name, "window.py"), os.path.join(self.tmp.name, "seen.jsonl")
+        with open(window, "w") as f:
+            f.write(f"""#!/usr/bin/env python3
+import json, shutil, sys
+def say(action, value=""): print(json.dumps({{"action": action, "value": value}}), flush=True)
+for line in sys.stdin:
+    m = json.loads(line)
+    if m["type"] == "progress": continue
+    open({seen!r}, "a").write(json.dumps(m) + "\\n")
+    if m["type"] == "ask": say("stop"); say("new", "Test Shoot")
+    elif not m["ok"]: say("retry", m["eject"])
+    else: shutil.rmtree({os.path.join(self.volumes, "A001")!r}); break
+""")
+        os.chmod(window, 0o755)
+        env = dict(os.environ, UNLOAD_VOLUMES=self.volumes, UNLOAD_SUPPORT=self.support, UNLOAD_WINDOW=window)
+        env.pop("UNLOAD_ANSWER", None)
+        r = subprocess.run([APP, "--watch"], env=env, capture_output=True, text=True, timeout=40)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(seen) as f:
+            messages = [json.loads(line) for line in f]
+        self.assertEqual([m["type"] for m in messages], ["ask", "finish", "finish"], r.stdout)     # asked only once
+        self.assertEqual(messages[1]["title"], "Don’t format A001 yet")
+        self.assertIn("Try Again", messages[1]["next"])
+        self.assertEqual(messages[2]["title"], "A001 is safe to format")
+        self.assertEqual(self.read("2026-12-18_Test-Shoot", "Footage", "C0002.MP4"), b"two")
 
     # ---------- backup drive ----------
 

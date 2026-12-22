@@ -56,6 +56,10 @@ struct FolderPreview: View {
         guard let t = tag(f.id) else { return nil }
         return t.caseInsensitiveCompare(Settings.clean(f.name)) == .orderedSame ? nil : t
     }
+    /// Media with no folder of its own, in words. The project folder isn't tagged for it: that looked like the tag had moved.
+    var loose: String? {
+        tag(nil).map { "\($0) will go in the project folder. To change that, tag a folder in Edit Folders." }
+    }
     /// Where clips go gets a dated folder for each shoot day when that's on.
     @ViewBuilder func days(_ id: UUID?, level: Int) -> some View {
         if s.dayFolders && tag(id) != nil {
@@ -64,11 +68,14 @@ struct FolderPreview: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            FolderRow(name: Settings.example(s.dateFormat), tag: tag(nil), level: 0)
+            FolderRow(name: Settings.example(s.dateFormat), tag: nil, level: 0)
             days(nil, level: 1)
             ForEach(s.folders) { f in
                 FolderRow(name: Settings.clean(f.name), tag: shownTag(f), level: 1)
                 days(f.id, level: 2)
+            }
+            if let loose {
+                Text(loose).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,7 +92,7 @@ struct PlaceRow: View {
             VStack(alignment: .leading, spacing: 1) {
                 Text(name)
                 Text(place.title).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                Text(place.detail).font(.callout).foregroundStyle(place.warning ? .orange : .secondary).lineLimit(2)
+                Text(place.detail).font(.callout).foregroundStyle(place.warning ? Color.caution : .secondary).lineLimit(2)
             }
             .help(path.isEmpty ? "" : pretty(path))
             Spacer()
