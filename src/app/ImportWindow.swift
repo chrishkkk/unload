@@ -15,7 +15,7 @@ struct Message: Decodable {
     var card: String?, summary: String?, about: String?, seconds: Int?, projects: [String]?, prefix: String?, untitled: String?
     var recent: [Recent]?, current: Shoot?, thumbs: [Thumb]?
     var fraction: Double?, status: String?
-    var ok: Bool?, title: String?, detail: String?, folder: String?, eject: String?, failed: [Failure]?, short: String?, next: String?
+    var ok: Bool?, title: String?, detail: String?, folder: String?, eject: String?, failed: [Failure]?, short: String?, next: String?, note: String?
 }
 
 /// A card finished earlier in this session, shown as one line at the top of the window.
@@ -302,6 +302,10 @@ struct ContentView: View {
     @ViewBuilder var progress: some View {
         Headline(title: model.stopping ? "Stopping…" : m.title ?? "Importing…", detail: m.detail ?? "Keep the card and the destination drive connected.")
         if let f = m.fraction { ProgressView(value: min(max(f, 0), 1)) } else { ProgressView().progressViewStyle(.linear) }
+        if let note = m.note {
+            Label(note, systemImage: "tortoise").font(.callout).foregroundStyle(Color.caution)
+                .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+        }
         HStack {
             Text(m.status ?? "").foregroundStyle(Color.dim).monospacedDigit()
             Spacer()
@@ -513,7 +517,8 @@ func runUI(demo: String?) {
     if let demo {
         let samples = [
             "ask": #"{"type":"ask","card":"A003CDH3","summary":"14 clips · 86.2 GB","about":"9 MP4, 5 X-OCN · shot Dec 18, 2026","seconds":60,"prefix":"2026-12-18_","untitled":"2026-12-18_Untitled-A003CDH3","projects":["2026-12-18_Lakeside-Wedding","2026-12-10_Sneaker-Spec-Ad","2026-11-22_Night-Market-Short-Doc"],"recent":[{"name":"2026-12-18_Lakeside-Wedding","when":\#(Date().timeIntervalSince1970 - 2400)},{"name":"2026-12-10_Sneaker-Spec-Ad","when":\#(Date().timeIntervalSince1970 - 345600)},{"name":"2026-11-22_Night-Market-Short-Doc","when":\#(Date().timeIntervalSince1970 - 2300000)}],"current":{"name":"2026-12-18_Lakeside-Wedding","cards":2,"when":\#(Date().timeIntervalSince1970 - 2400)},"thumbs":[{"path":"/x/C0001.MP4","name":"C0001.MP4"},{"path":"/x/C0004.MP4","name":"C0004.MP4"},{"path":"/x/A003C001.MXF","name":"A003C001.MXF"},{"path":"/x/A003C003.MXF","name":"A003C003.MXF"},{"path":"/x/C0009.MP4","name":"C0009.MP4"},{"path":"/x/C0012.MP4","name":"C0012.MP4"}]}"#,
-            "progress": #"{"type":"progress","title":"About 2 minutes left","detail":"A001 to Lakeside Wedding","fraction":0.42,"status":"12 of 28 files · 412 MB/s"}"#,
+            "progress": #"{"type":"progress","title":"About 2 minutes left","detail":"A001 to Lakeside Wedding","fraction":0.42,"status":"Copying 12 of 28 files · 612 MB/s"}"#,
+            "slow": #"{"type":"progress","title":"About 4 minutes left","detail":"A001 to Lakeside Wedding","fraction":0.42,"status":"Copying 3 of 8 files · 41 MB/s","note":"“External SSD” is writing slowly, about 41 MB/s. Every file is still checked; it just takes longer."}"#,
             "done": #"{"type":"finish","ok":true,"title":"A001 is safe to format","detail":"8 clips and 20 photos were copied to “External SSD” and “Backup SSD” and checked.","folder":"/tmp","eject":"/Volumes/A001","card":"A001","short":"8 clips and 20 photos copied and checked"}"#,
             "failed": #"{"type":"finish","ok":false,"title":"Don’t format A001 yet","detail":"2 files weren’t copied. 6 clips were copied and checked.","next":"Connect the card again and Unload copies just what’s missing.","folder":"/tmp","card":"A001","short":"2 files not copied","failed":[{"name":"C0007.MP4","reason":"The card was disconnected."},{"name":"C0008.MP4","reason":"The card was disconnected."}]}"#]
         guard let sample = samples[demo].flatMap(decode) else {

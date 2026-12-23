@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.2 (2026-12-22)
+
+- **Faster imports, with every check still in place.** Unload now reads the next part of a clip while it writes the last one, copies a few photos at a time, and writes to your backup drive at the same time as your main drive. In tests, video took about 25% less time, or almost 40% less with a backup on, and photos took about half the time.
+- **Clearer speeds.** The window now shows how fast it's copying, then how fast it's checking, instead of one average of both.
+- **Tells you when a drive is slow.** If your drive can't keep up, Unload says which one and how fast it's writing.
+
 ## 1.2.1 (2026-12-21)
 
 - **"Safe to format" now covers every clip on the card.** Clips that were on your drive already used to be skipped by name and size alone. Now they're compared with the card too, and copied again if they're different.

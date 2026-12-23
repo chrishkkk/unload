@@ -108,7 +108,7 @@ A window pops up with the first frames of what's on the card, so you know which 
 
 <p align="center"><img src="docs/screenshots/importing.png" width="470" alt="Importing with copy speed and time left"></p>
 
-You'll see the time left and the speed. Press **Stop** any time; nothing half-copied is left behind.
+You'll see the time left and how fast it's copying, then checking. If your drive is slowing things down, Unload tells you. Press **Stop** any time; nothing half-copied is left behind.
 
 ### 4. Eject
 

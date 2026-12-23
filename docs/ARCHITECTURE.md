@@ -55,7 +55,7 @@ Importer → window (stdin):
 | `type` | Fields |
 |---|---|
 | `ask` | `card`, `summary`, `about` (formats and shoot date, shown on hover), `seconds` (0 = wait), `projects`, `prefix`, `untitled`, `recent` ([{`name`, `when`}]), `current` ({`name`, `cards`, `when`}, the shoot in progress), `thumbs` ([{`path`, `name`}], up to six files to preview) |
-| `progress` | `title`, `detail`, `fraction` (0–1), `status` |
+| `progress` | `title`, `detail`, `fraction` (0–1), `status`, `note` (which drive is writing slowly, when one is) |
 | `finish` | `ok`, `title`, `detail`, `folder`, `eject` (card path or null), `card`, `short` (the result in a few words), `failed` ([{`name`, `reason`}]), `next` (what to do about a problem, or null) |
 
 The window shows a project folder like `2026-12-18_Lakeside-Wedding` as "Lakeside Wedding" with its date (`spoken` in `Shared.swift`); the messages always carry the real folder name. It makes the thumbnails itself from `thumbs` (first frame and length, with AVFoundation). The importer remembers the last project picked in `last_import.json` in the settings folder, and offers it as `current` for `shoot_hours`.
@@ -70,7 +70,9 @@ Window → importer (stdout): `{"action": "new" | "existing" | "skip" | "timeout
 4. Only then give it its real name, with an atomic rename that never replaces a file (`RENAME_EXCL`; on drives that can't do that, such as exFAT, it checks first). If a *different* file already has the name, use `NAME_2`, `NAME_3`…
 5. Any leftover `.importing` file is deleted on the next run.
 
-With a backup drive, the card is read once and written to both drives at the same time; each copy is flushed and read back on its own. A clip is copied only to the drives that don't have it yet, so a backup drive that was unplugged catches up next time.
+To save time, `stream` in `Copier.swift` reads the next 8 MB while the last 8 MB are being hashed and written, and waits for all of that before going on. Files up to 100 MB are copied four at a time, bigger ones one by one. Every file still goes through the steps above in order. Two files that want the same name at the same time take turns (`Claims`).
+
+With a backup drive, the card is read once and written to both drives at the same time; each copy is flushed and read back on its own, also at the same time. A clip is copied only to the drives that don't have it yet, so a backup drive that was unplugged catches up next time.
 
 With **Copy metadata and proxies** on, files next to a clip with the same name (or the name plus a code, like Sony's `C0001M01.XML`) and the camera's proxy folder (Sony `SUB`) are copied the same way. Proxies are saved in a `Proxy` folder with the clip's name, which is where Resolve and Premiere look for them.
 

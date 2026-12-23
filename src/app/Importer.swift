@@ -563,41 +563,125 @@ final class Importer {
     // MARK: importing
 
     /// A clip to copy, and the drives it still has to go to.
-    struct Work { let clip: Clip; var roots: [String]; let extras: [Extra] }
+    struct Work {
+        let clip: Clip; var roots: [String]; let extras: [Extra]
+        var bytes: Int64 { clip.size + extras.reduce(0) { $0 + $1.size } }
+    }
+    /// Files up to this size are copied a few at a time: with small ones, most of the time goes on waiting for the drive.
+    static let small: Int64 = 100 << 20
     /// The project each connected card went to, for Try Again.
     var projects: [String: String] = [:]
 
-    /// Counts bytes copied and bytes checked, and keeps the window up to date.
+    /// Counts bytes copied and bytes checked, and keeps the window up to date. Several copies may report to it at once.
     final class Progress {
         let window: Window, title: String, detail: String
-        var n: Int, todo: Int64, did: Int64 = 0, clip = 1
-        var checking = false            // comparing clips that were there already
+        private let lock = NSLock()
+        private var n: Int, clip = 1, comparing = false        // comparing: with clips that were there already
+        private var toCopy: Int64, toCheck: Int64, copied: Int64 = 0, checked: Int64 = 0
+        private var copyTime = 0.0, checkTime = 0.0, copyBytes = 0.0, checkBytes = 0.0      // for the average speeds
+        private var overlapped = false
+        private var lastStep = Date(), last = Date.distantPast, lastCopy = Date.distantPast
+        /// The last few seconds of one kind of step, for the speed right now.
+        private var recent: [(at: Date, bytes: Int)] = [], recentIsCopy = true
+        /// How long each drive took to write lately, by drive.
+        private var writes: [String: [(bytes: Int, seconds: Double)]] = [:]
+        private(set) var slow: [String: Double] = [:]           // drives that write slowly, and their speed in MB/s
         let start = Date()
-        var last = Date.distantPast
-        init(_ window: Window, _ card: String, clips: [Clip], bytes: Int64, _ project: String) {
+
+        init(_ window: Window, _ card: String, clips: [Clip], copy: Int64, check: Int64, _ project: String) {
             self.window = window; n = clips.count; detail = "\(card) to \(spoken(project).title)"
             title = "Importing " + things(clips).replacingOccurrences(of: "clip", with: "Clip").replacingOccurrences(of: "photo", with: "Photo")
-            todo = max(bytes, 1)
+            toCopy = copy; toCheck = check
         }
-        func add(_ size: Int) throws {
-            if window.stop { throw Stopped() }
-            did += Int64(size)
+        /// The next part of the import: n files, copying them or comparing them with the card.
+        func begin(_ n: Int, comparing: Bool = false, copy: Int64 = 0, check: Int64 = 0) {
+            lock.lock(); defer { lock.unlock() }
+            self.n = n; clip = 1; self.comparing = comparing; toCopy += copy; toCheck += check
+        }
+
+        /// One file's share of the work. Finishing it counts all of it, even if some was skipped or failed.
+        final class Share {
+            private let p: Progress, copy: Int64, check: Int64
+            private var copied: Int64 = 0, checked: Int64 = 0
+            init(_ p: Progress, copy: Int64, check: Int64) { self.p = p; self.copy = copy; self.check = check }
+            func add(_ s: Step) throws {
+                if p.window.stop { throw Stopped() }
+                p.lock.lock(); defer { p.lock.unlock() }
+                switch s {
+                case .copied(let b): copied += Int64(b); p.copied += Int64(b); p.stepped(b, copy: true)
+                case .checked(let b): checked += Int64(b); p.checked += Int64(b); p.stepped(b, copy: false)
+                case .wrote: break
+                }
+            }
+            func finish() {
+                p.lock.lock(); defer { p.lock.unlock() }
+                p.copied += copy - copied; p.checked += check - checked
+                p.clip += 1
+            }
+        }
+
+        /// A drive took this long to write something. Only for big files copied one at a time, or drives look slower than they are.
+        func wrote(_ drive: String, _ bytes: Int, _ seconds: Double) {
+            lock.lock(); defer { lock.unlock() }
+            var list = writes[drive, default: []]
+            list.append((bytes, seconds))
+            var busy = list.reduce(0) { $0 + $1.seconds }
+            while let first = list.first, busy - first.seconds >= 8 { busy -= first.seconds; list.removeFirst() }
+            writes[drive] = list
+            guard busy >= 8 else { return }
+            let speed = Double(list.reduce(0) { $0 + $1.bytes }) / busy / 1e6
+            if speed < 80 {
+                if slow[drive] == nil { logLine("\(drive) is writing slowly: \(Int(speed)) MB/s") }
+                slow[drive] = speed
+            } else if speed > 100 { slow[drive] = nil }
+        }
+
+        /// For the log: how long it took, and how fast each part was when they took turns (small files overlap).
+        var speeds: String {
+            lock.lock(); defer { lock.unlock() }
+            func rate(_ bytes: Double, _ time: Double) -> String { String(format: "%.0f MB/s", bytes / max(time, 0.001) / 1e6) }
+            return "took \(Int(Date().timeIntervalSince(start).rounded())) s"
+                + (overlapped ? "" : ": copied at \(rate(copyBytes, copyTime)), checked at \(rate(checkBytes, checkTime))")
+        }
+        func overlap() { lock.lock(); overlapped = true; lock.unlock() }
+
+        private func stepped(_ bytes: Int, copy: Bool) {
             let now = Date()
+            let took = now.timeIntervalSince(lastStep)
+            lastStep = now
+            if copy { copyTime += took; copyBytes += Double(bytes); lastCopy = now } else { checkTime += took; checkBytes += Double(bytes) }
+            // while small files are copied and checked side by side, copying is what's shown
+            let showCopy = copy || now.timeIntervalSince(lastCopy) < 1
+            if showCopy != recentIsCopy { recent = []; recentIsCopy = showCopy }
+            if copy == showCopy { recent.append((now, bytes)) }
+            while recent.count > 2 && now.timeIntervalSince(recent[0].at) > 4 { recent.removeFirst() }
+
             guard now.timeIntervalSince(last) >= 0.25 else { return }
             last = now
-            var status = checking ? "Checking \(clip) of \(count(n, "file")) already there" : "\(clip) of \(count(n, "file"))", title = title
-            let spent = now.timeIntervalSince(start)
-            if spent > 2 && did > 0 {
-                status += String(format: " · %.0f MB/s", Double(did) / spent / 1e6)     // card and drives together
+            var status = comparing ? "Comparing \(clip) of \(count(n, "file")) already there"
+                                   : "\(showCopy ? "Copying" : "Checking") \(min(clip, n)) of \(count(n, "file"))"
+            var speed = 0.0
+            if let first = recent.first, now.timeIntervalSince(first.at) >= 1 {
+                speed = Double(recent.dropFirst().reduce(0) { $0 + $1.bytes }) / now.timeIntervalSince(first.at)
+                status += String(format: " · %.0f MB/s", speed / 1e6)
             }
-            if spent > 5 && did > 0 {
-                let left = spent * Double(todo - did) / Double(did)
+            var title = title
+            if now.timeIntervalSince(start) > 5 {
+                // a drive that has slowed down is likely to stay slow, so go by its speed now
+                let copying = !slow.isEmpty && showCopy && speed > 0 ? speed : copyBytes / max(copyTime, 0.001)
+                let checking = checkBytes / max(checkTime, 0.001)
+                let known = max(copying, checking, 1)
+                let left = Double(max(toCopy - copied, 0)) / (copying > 0 ? copying : known) + Double(max(toCheck - checked, 0)) / (checking > 0 ? checking : known)
                 title = (left > 5400 ? String(format: "About %.1f hours", left / 3600) :
                                   left >= 90 ? "About \(count(Int((left / 60).rounded()), "minute"))" :
                                   left > 45 ? "About a minute" : "Less than a minute") + " left"
             }
-            window.send(["type": "progress", "title": title,
-                         "detail": detail, "fraction": Double(did) / Double(todo), "status": status])
+            var message: [String: Any] = ["type": "progress", "title": title, "detail": detail, "status": status,
+                                          "fraction": min(Double(copied + checked) / Double(max(toCopy + toCheck, 1)), 1)]
+            if showCopy, let s = slow.min(by: { $0.value < $1.value }) {
+                message["note"] = "\(s.key) is writing slowly, about \(Int(s.value.rounded())) MB/s. Every file is still checked; it just takes longer."
+            }
+            window.send(message)
         }
     }
 
@@ -693,53 +777,87 @@ final class Importer {
         for root in [dest] + (backupHere ? [backup] : []) where !exists(join(root, project)) {
             for s in config.subfolders { try makeDirs(join(join(root, project), s)) }
         }
-        // bytes to read: the card once, then each copy read back
-        let work = plan.reduce(Int64(0)) { sum, p in sum + (p.clip.size + p.extras.reduce(0) { $0 + $1.size }) * Int64(1 + p.roots.count) }
-            + there.reduce(Int64(0)) { $0 + $1.clip.size * 2 }      // and what was there already: the card and the copy
         logLine("copying \(things(new)), \(gb(total(new))), to \(project)" + (backupHere ? " and its backup" : ""))
-        let progress = Progress(window, card, clips: new, bytes: work, project)
+        let progress = Progress(window, card, clips: new, copy: plan.reduce(0) { $0 + $1.bytes },
+                                check: plan.reduce(0) { $0 + $1.bytes * Int64($1.roots.count) } + there.reduce(0) { $0 + $1.clip.size }, project)
         let awake = ProcessInfo.processInfo.beginActivity(options: [.idleSystemSleepDisabled, .userInitiated], reason: "Importing clips")
         defer { ProcessInfo.processInfo.endActivity(awake) }
         var copied: [Clip] = [], failed: [(String, String)] = [], rows: [[Any]] = [], forResolve: [Resolve.Item] = []
         var photos: [String] = []           // new photos on the main drive, for Lightroom
         var sums: [String: String] = [:]    // checksums of the card's files, by path
+        /// What came of one clip: put together in the card's order, whichever finished first.
+        struct Outcome { var rows: [[Any]] = [], sum: String?, photo: String?, resolve: Resolve.Item?, problem: String? }
+        func copyOne(_ p: Work, alone: Bool, finished: () -> Int, of total: Int) -> Outcome {
+            let c = p.clip
+            var out = Outcome()
+            let share = Progress.Share(progress, copy: p.bytes, check: p.bytes * Int64(p.roots.count))
+            defer { share.finish() }
+            let main = dest + "/", mainName = destTitle, backupTitle = "The backup drive \(backupName)"
+            let tick: (Step) throws -> Void = { step in
+                if alone, case .wrote(let path, let bytes, let seconds) = step {
+                    progress.wrote(path.hasPrefix(main) ? mainName : backupTitle, bytes, seconds)
+                }
+                try share.add(step)
+            }
+            var folder = c.to == "audio" ? config.audioFolder : c.to == "photo" ? config.photoFolder : config.videoFolder
+            if config.dayFolders { folder = join(folder, dateText(c.mtime)) }
+            do {
+                let results = try copyVerified(c.path, to: p.roots.map { join(join(join($0, project), folder), c.name) }, tick: tick)
+                let saved = results[0].1
+                out.sum = results.map(\.0).first { $0 != "already there" }
+                out.rows.append([c.name, c.size, String(saved.dropFirst(join(p.roots[0], project).count + 1)), results[0].0])
+                // the clip's metadata and proxies go next to it, wherever it was saved
+                var proxy: String?
+                for x in p.extras {
+                    let xr = try copyVerified(x.path, to: results.map { target(of: x, nextTo: $0.1) }, tick: tick)
+                    out.rows.append([x.name, x.size, String(xr[0].1.dropFirst(join(p.roots[0], project).count + 1)), xr[0].0])
+                    if x.proxy && p.roots[0] == dest { proxy = xr[0].1 }
+                }
+                if p.roots[0] == dest && c.to == "photo" { out.photo = saved }
+                if p.roots[0] == dest && c.to != "photo" {
+                    out.resolve = Resolve.Item(bins: folder.split(separator: "/").map(String.init), path: saved, proxy: proxy)
+                }
+                logLine("\(finished())/\(total) verified \(c.name)" + (basename(saved) == c.name ? "" : " as \(basename(saved))")
+                        + (p.extras.isEmpty ? "" : " with \(p.extras.count) extra files"))
+            } catch {
+                logLine("FAILED", c.name, plain(error))
+                out.problem = interrupted(error) ?? plain(error)
+                out.rows.append([c.name, c.size, "", "FAILED: \(plain(error))"])
+            }
+            return out
+        }
         func copyAll(_ plan: [Work]) {
-            for (i, p) in plan.enumerated() {
-                let c = p.clip
-                progress.clip = i + 1
-                let before = progress.did
-                defer { progress.did = before + (c.size + p.extras.reduce(0) { $0 + $1.size }) * Int64(1 + p.roots.count) }
-                var folder = c.to == "audio" ? config.audioFolder : c.to == "photo" ? config.photoFolder : config.videoFolder
-                if config.dayFolders { folder = join(folder, dateText(c.mtime)) }
-                do {
-                    let results = try copyVerified(c.path, to: p.roots.map { join(join(join($0, project), folder), c.name) }, tick: progress.add)
-                    let saved = results[0].1
-                    if let sum = results.map(\.0).first(where: { $0 != "already there" }) { sums[c.path] = sum }
-                    rows.append([c.name, c.size, String(saved.dropFirst(join(p.roots[0], project).count + 1)), results[0].0])
-                    // the clip's metadata and proxies go next to it, wherever it was saved
-                    var proxy: String?
-                    for x in p.extras {
-                        let xr = try copyVerified(x.path, to: results.map { target(of: x, nextTo: $0.1) }, tick: progress.add)
-                        rows.append([x.name, x.size, String(xr[0].1.dropFirst(join(p.roots[0], project).count + 1)), xr[0].0])
-                        if x.proxy && p.roots[0] == dest { proxy = xr[0].1 }
-                    }
-                    copied.append(c)
-                    if p.roots[0] == dest && c.to == "photo" { photos.append(saved) }
-                    if p.roots[0] == dest && c.to != "photo" {
-                        forResolve.append(Resolve.Item(bins: folder.split(separator: "/").map(String.init), path: saved, proxy: proxy))
-                    }
-                    logLine("\(i + 1)/\(plan.count) verified \(c.name)" + (basename(saved) == c.name ? "" : " as \(basename(saved))")
-                            + (p.extras.isEmpty ? "" : " with \(p.extras.count) extra files"))
-                } catch {
-                    logLine("FAILED", c.name, plain(error))
-                    rows.append([c.name, c.size, "", "FAILED: \(plain(error))"])
-                    let why = interrupted(error)
-                    failed.append((c.name, why ?? plain(error)))
-                    if let why {
-                        failed += plan[(i + 1)...].map { ($0.clip.name, why) }
-                        break
+            let outcomes = Locked([Outcome?](repeating: nil, count: plan.count)), verified = Locked(0)
+            let ended = Locked<String?>(nil)            // why the rest can't be copied
+            func run(_ i: Int, alone: Bool) {
+                let o = copyOne(plan[i], alone: alone, finished: { verified.update { $0 += 1; return $0 } }, of: plan.count)
+                if o.problem != nil, let why = interrupted(nil) { ended.set(why) }
+                outcomes.update { $0[i] = o }
+            }
+            var i = 0
+            while i < plan.count && ended.get() == nil {
+                // big files one at a time, and small ones that follow each other four at a time
+                let group = i..<(plan[i...].firstIndex { $0.bytes > Importer.small } ?? plan.count)
+                if group.count < 2 { run(i, alone: true); i += 1; continue }
+                let next = Locked(group.lowerBound)
+                progress.overlap()
+                DispatchQueue.concurrentPerform(iterations: min(4, group.count)) { _ in
+                    while ended.get() == nil {
+                        let k = next.update { n in defer { n += 1 }; return n }
+                        if k >= group.upperBound { return }
+                        run(k, alone: false)
                     }
                 }
+                i = group.upperBound
+            }
+            for (p, o) in zip(plan, outcomes.get()) {
+                guard let o else { failed.append((p.clip.name, ended.get() ?? "It wasn’t copied.")); continue }    // never got to it
+                rows += o.rows
+                if let why = o.problem { failed.append((p.clip.name, why)); continue }
+                copied.append(p.clip)
+                if let s = o.sum { sums[p.clip.path] = s }
+                if let photo = o.photo { photos.append(photo) }
+                if let item = o.resolve { forResolve.append(item) }
             }
         }
         /// Why nothing more can be copied or checked, or nil when only this file is the problem.
@@ -754,22 +872,26 @@ final class Importer {
         // Clips that were there already went by name and size. Compare them with the card too, before calling it safe
         // to format: one that turns out to be different is copied after all.
         var unchecked: [(String, String)] = [], different: [Work] = [], matched = Set<String>()
-        progress.checking = true
-        progress.n = there.count
-        for (i, t) in there.enumerated() {
+        progress.begin(there.count, comparing: true)
+        for t in there {
             let c = t.clip
-            progress.clip = i + 1
-            let before = progress.did
-            defer { progress.did = before + c.size * 2 }
+            let share = Progress.Share(progress, copy: 0, check: c.size)
+            defer { share.finish() }
             do {
                 if let why = interrupted(nil) { throw ImportProblem(message: why) }
-                let sum = try sums[c.path] ?? readHash(c.path, tick: progress.add)
-                sums[c.path] = sum
-                let same = try t.copies.first { copy in
-                    do { return try readHash(copy, tick: progress.add) == sum }
+                let stopped: (Int) throws -> Void = { _ in if window.stop { throw Stopped() } }
+                func hash(_ copy: String, tick: (Int) throws -> Void) throws -> String? {
+                    do { return try readHash(copy, tick: tick) }
                     catch let e as Stopped { throw e }
-                    catch { logLine("could not read", copy, plain(error)); return false }     // no good as a copy
+                    catch { logLine("could not read", copy, plain(error)); return nil }       // no good as a copy
                 }
+                // the card and the copy are on different drives, so they're read at the same time
+                var known = sums[c.path], first: String?
+                try together([{ if known == nil { known = try readHash(c.path, tick: stopped) } },
+                              { first = try hash(t.copies[0]) { try share.add(.checked($0)) } }])
+                guard let sum = known else { throw ImportProblem(message: "It couldn’t be read.") }
+                sums[c.path] = sum
+                let same = try first == sum ? t.copies[0] : t.copies.dropFirst().first { try hash($0, tick: stopped) == sum }
                 if let same {
                     matched.insert(c.path)
                     rows.append([c.name, c.size, String(same.dropFirst(t.root.count + 1)), sum])
@@ -789,14 +911,14 @@ final class Importer {
         }
         different.forEach { matched.remove($0.clip.path) }
         if !different.isEmpty {
-            progress.checking = false
-            progress.n = different.count
-            progress.todo += different.reduce(Int64(0)) { $0 + $1.clip.size * Int64(1 + $1.roots.count) }
+            progress.begin(different.count, copy: different.reduce(0) { $0 + $1.bytes },
+                           check: different.reduce(0) { $0 + $1.bytes * Int64($1.roots.count) })
             copyAll(different)
         }
         let newly = Set(copied.map(\.path)), bad = Set((failed + unchecked).map(\.0))
         let checked = clips.filter { matched.contains($0.path) && !newly.contains($0.path) && !bad.contains($0.name) }
         logLine("\(matched.count) already there and the same as the card, \(different.count) different, \(unchecked.count) not checked")
+        logLine(progress.speeds)
         saveLog(project, projectPath, rows)
         if !copied.isEmpty && project != fallback && again == nil { remember(project) }     // an unanswered "Untitled" import isn't a shoot
 

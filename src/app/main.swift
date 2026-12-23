@@ -9,7 +9,7 @@ import AppKit
 //   --install-agent       start automatically whenever a drive is connected
 //   --remove-agent        stop doing that
 //   --demo screen         shows a screen with sample data (welcome, ready, settings, projects, folders, cameras, apps, advanced,
-//                         ask, progress, done, failed)
+//                         ask, progress, slow, done, failed)
 
 signal(SIGPIPE, SIG_IGN)
 let args = CommandLine.arguments

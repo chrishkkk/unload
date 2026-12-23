@@ -279,6 +279,92 @@ for line in sys.stdin:
         self.assertEqual(messages[2]["title"], "A001 is safe to format")
         self.assertEqual(self.read("2026-12-18_Test-Shoot", "Footage", "C0002.MP4"), b"two")
 
+    # ---------- several things at once ----------
+
+    def leftovers(self, *roots):
+        return [f for root in roots for _, _, files in os.walk(root) for f in files if f.endswith(".importing")]
+
+    def while_copying(self, folder, name, act):
+        """Runs an import, and calls act(path) once 16 MB of a clip have been written to folder."""
+        import threading, time
+        done = []
+        def watch():
+            path = os.path.join(folder, "2026-12-18_Test-Shoot", "Footage", "." + name + ".importing")
+            end = time.time() + 30
+            while time.time() < end and not done:
+                try:
+                    if os.path.getsize(path) >= 16 << 20:
+                        act(path)
+                        done.append(True)
+                except OSError: pass
+        t = threading.Thread(target=watch)
+        t.start()
+        out = self.run_import()
+        acted = bool(done)
+        done.append(False)
+        t.join()
+        self.assertTrue(acted, "the copy finished before the test could interfere")
+        return out
+
+    def test_photos_with_the_same_name_copied_side_by_side(self):
+        backup = os.path.join(self.tmp.name, "Backup")
+        os.makedirs(backup)
+        self.config({"backup_destination": backup, "copy_extras": True})
+        want = []
+        for n in range(1, 41):
+            for folder in ("100MSDCF", "101MSDCF"):             # the camera started counting again
+                data = os.urandom(50_000 + n)
+                self.file("A001", f"DCIM/{folder}/DSC{n:05}.JPG", data)
+                want.append(data)
+            raw = os.urandom(90_000 + n)
+            self.file("A001", f"DCIM/100MSDCF/DSC{n:05}.ARW", raw)
+            want.append(raw)
+            self.file("A001", f"DCIM/100MSDCF/DSC{n:05}.XMP", b"<xmp %d/>" % n)       # shared by the RAW and the JPEG
+        out = self.run_import()
+        self.assertIn("120 photos were copied", out)
+        self.assertIn("safe to format", out)
+        for root in (self.dest, backup):
+            folder = os.path.join(root, "2026-12-18_Test-Shoot", "Photos")
+            files = {}
+            for name in os.listdir(folder):
+                with open(os.path.join(folder, name), "rb") as f:
+                    files[name] = f.read()
+            self.assertEqual(sorted(d for f, d in files.items() if not f.endswith(".XMP")), sorted(want))
+            self.assertEqual(sorted(f for f in files if f.endswith(".XMP")), [f"DSC{n:05}.XMP" for n in range(1, 41)])
+        self.assertEqual(self.leftovers(self.dest, backup), [])
+
+    def test_damaged_copy_on_either_drive_is_caught(self):
+        """The second drive's copy is changed after it was written: the read-back must notice."""
+        backup = os.path.join(self.tmp.name, "Backup")
+        os.makedirs(backup)
+        self.config({"backup_destination": backup})
+        self.file("A001", "PRIVATE/M4ROOT/CLIP/C0001.MP4", os.urandom(1 << 20) * 400)
+        for folder in (backup, self.dest):
+            def damage(path):
+                with open(path, "r+b") as f:
+                    f.seek(12345)
+                    byte = f.read(1)
+                    f.seek(12345)
+                    f.write(bytes([byte[0] ^ 1]))
+            out = self.while_copying(folder, "C0001.MP4", damage)
+            self.assertIn("didn’t match the card", out)
+            self.assertIn("Don’t format A001 yet", out)
+            self.assertNotIn("safe to format", out)
+            self.assertEqual(self.leftovers(self.dest, backup), [])
+        self.assertIn("safe to format", self.run_import())      # and nothing is in the way of trying again
+
+    def test_card_pulled_while_copying(self):
+        for n in (1, 2, 3):
+            self.file("A001", f"PRIVATE/M4ROOT/CLIP/C000{n}.MP4", os.urandom(1 << 20) * 300)
+        for n in range(20):
+            self.file("A001", f"DCIM/100MSDCF/DSC{n:05}.JPG", b"jpeg %d" % n)
+        out = self.while_copying(self.dest, "C0001.MP4",
+                                 lambda _: os.rename(os.path.join(self.volumes, "A001"), os.path.join(self.tmp.name, "gone")))
+        self.assertIn("The card was disconnected", out)
+        self.assertIn("Don’t format A001 yet", out)
+        self.assertNotIn("safe to format", out)
+        self.assertEqual(self.leftovers(self.dest), [])
+
     # ---------- backup drive ----------
 
     def test_backup_gets_every_clip_too(self):

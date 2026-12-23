@@ -3,6 +3,9 @@ import Foundation
 
 // Copying a clip safely: SHA-256 while copying, a full flush to the drive, a read-back check from disk,
 // and only then the real name. Nothing on the card is ever written to.
+//
+// To be quick, whatever can happen at the same time does: while one piece is being written (to both drives)
+// and added to the checksum, the next is read from the card. The steps themselves always run in that order.
 
 /// An error from the operating system, kept with its number so it can be explained in plain words.
 struct SystemError: Error {
@@ -40,6 +43,45 @@ final class Locked<T>: @unchecked Sendable {
     init(_ value: T) { self.value = value }
     func get() -> T { lock.lock(); defer { lock.unlock() }; return value }
     func set(_ new: T) { lock.lock(); value = new; lock.unlock() }
+    @discardableResult func update<R>(_ change: (inout T) -> R) -> R { lock.lock(); defer { lock.unlock() }; return change(&value) }
+}
+
+/// Runs the jobs at the same time and waits for all of them, then throws the first error, if any.
+func together(_ jobs: [() throws -> Void]) throws {
+    let failure = Locked<Error?>(nil)
+    DispatchQueue.concurrentPerform(iterations: jobs.count) { i in
+        do { try jobs[i]() } catch { failure.update { $0 = $0 ?? error } }
+    }
+    if let e = failure.get() { throw e }
+}
+
+/// What a copy has just done, for the progress shown.
+enum Step {
+    case copied(Int)                                    // bytes, read from the card and written to every drive
+    case checked(Int)                                   // bytes, read back
+    case wrote(to: String, bytes: Int, seconds: Double) // how long one drive took
+}
+
+/// Names being saved right now. Several small files are copied at once, and two can want the same name (or share an
+/// XMP file): the second waits, then sees the first one's copy like it would any other.
+private enum Claims {
+    static let changed = NSCondition()
+    static var taken = Set<String>()
+    /// NAME_2 counts as NAME, since that's what a second NAME would be saved as.
+    static func key(_ path: String) -> String {
+        let ns = path.precomposedStringWithCanonicalMapping.lowercased() as NSString
+        var root = ns.deletingPathExtension
+        while let m = root.firstMatch(of: #/_([2-9]|[1-9][0-9])$/#) { root.removeSubrange(m.range) }
+        return root + "." + ns.pathExtension
+    }
+    static func take(_ keys: Set<String>) {
+        changed.lock(); defer { changed.unlock() }
+        while !taken.isDisjoint(with: keys) { changed.wait() }      // all or none, so two copies can't wait for each other
+        taken.formUnion(keys)
+    }
+    static func release(_ keys: Set<String>) {
+        changed.lock(); taken.subtract(keys); changed.broadcast(); changed.unlock()
+    }
 }
 
 func fileSize(_ path: String) -> Int64? {
@@ -77,18 +119,40 @@ private func readSome(_ fd: Int32, _ buf: UnsafeMutableRawPointer) throws -> Int
 
 private func hex(_ d: SHA256.Digest) -> String { d.map { String(format: "%02x", $0) }.joined() }
 
+private func writeAll(_ fd: Int32, _ buf: UnsafeMutableRawPointer, _ n: Int) throws {
+    var done = 0
+    while done < n {
+        let w = write(fd, buf + done, n - done)
+        if w < 0 { if errno == EINTR { continue }; throw SystemError() }
+        done += w
+    }
+}
+
+/// Reads a file to the end and returns its SHA-256. While each piece is hashed and handed to the other jobs, the next
+/// one is read. A piece is only reused when everything is done with it.
+private func stream(_ fd: Int32, jobs: [(UnsafeMutableRawPointer, Int) throws -> Void] = [], tick: (Int) throws -> Void) throws -> String {
+    var now = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16384)
+    var ahead = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16384)
+    defer { now.deallocate(); ahead.deallocate() }
+    var h = SHA256()
+    var n = try readSome(fd, now)
+    while n > 0 {
+        let buf = now, spare = ahead, size = n
+        var next = 0
+        try together([{ next = try readSome(fd, spare) },
+                      { h.update(bufferPointer: UnsafeRawBufferPointer(start: buf, count: size)) }]
+                     + jobs.map { job in { try job(buf, size) } })
+        try tick(size)
+        swap(&now, &ahead)
+        n = next
+    }
+    return hex(h.finalize())
+}
+
 func readHash(_ path: String, tick: (Int) throws -> Void = { _ in }) throws -> String {
     let fd = try openFile(path, O_RDONLY)
     defer { close(fd) }
-    let buf = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16384)
-    defer { buf.deallocate() }
-    var h = SHA256()
-    while true {
-        let n = try readSome(fd, buf)
-        if n == 0 { return hex(h.finalize()) }
-        h.update(bufferPointer: UnsafeRawBufferPointer(start: buf, count: n))
-        try tick(n)
-    }
+    return try stream(fd, tick: tick)
 }
 
 /// Where a copy of src should be saved at dst: dst itself, or NAME_2, NAME_3... when a different file
@@ -108,11 +172,14 @@ private func placeFor(_ src: String, _ dst: String, srcHash: inout String?) thro
     throw ImportProblem(message: "Too many different files with this name are already there.")
 }
 
-/// Copies src to every path in dsts (say, the main drive and a backup drive) reading the card only once.
+/// Copies src to every path in dsts (say, the main drive and a backup drive) at the same time, reading the card only once.
 /// Each copy goes to a temporary name, is flushed to its drive and read back from disk, and only then
 /// gets its real name. If a different file already has the name, the copy is saved as NAME_2, NAME_3...
 /// Returns, for each destination in order, (sha256 or "already there", path it was saved at).
-func copyVerified(_ src: String, to dsts: [String], tick: (Int) throws -> Void = { _ in }) throws -> [(String, String)] {
+func copyVerified(_ src: String, to dsts: [String], tick: @escaping (Step) throws -> Void = { _ in }) throws -> [(String, String)] {
+    let names = Set(dsts.map(Claims.key))
+    Claims.take(names)
+    defer { Claims.release(names) }
     var srcHash: String?
     let places = try dsts.map { try placeFor(src, $0, srcHash: &srcHash) }
     let todo = places.filter { !$0.already }.map(\.path)
@@ -124,43 +191,35 @@ func copyVerified(_ src: String, to dsts: [String], tick: (Int) throws -> Void =
         try makeDirs(dir)
         tmps.append((dir as NSString).appendingPathComponent("." + (target as NSString).lastPathComponent + ".importing"))
     }
-    unfinished.set(tmps)
-    defer { tmps.forEach { unlink($0) }; unfinished.set([]) }     // gone by now if the copies got their real names
+    unfinished.update { $0 += tmps }
+    defer { tmps.forEach { unlink($0) }; unfinished.update { $0.removeAll(where: tmps.contains) } }     // gone by now if the copies got their real names
 
-    var h = SHA256()
+    let sum: String
     do {
         let s = try openFile(src, O_RDONLY)
         defer { close(s) }
         var outs: [Int32] = []
         defer { outs.forEach { close($0) } }
         for tmp in tmps { outs.append(try openFile(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0o644)) }
-        let buf = UnsafeMutableRawPointer.allocate(byteCount: chunk, alignment: 16384)
-        defer { buf.deallocate() }
-        while true {
-            let n = try readSome(s, buf)
-            if n == 0 { break }
-            h.update(bufferPointer: UnsafeRawBufferPointer(start: buf, count: n))
-            for d in outs {
-                var done = 0
-                while done < n {
-                    let w = write(d, buf + done, n - done)
-                    if w < 0 { if errno == EINTR { continue }; throw SystemError() }
-                    done += w
-                }
+        sum = try stream(s, jobs: zip(outs, todo).map { d, target in
+            { buf, n in
+                let start = DispatchTime.now().uptimeNanoseconds
+                try writeAll(d, buf, n)
+                try tick(.wrote(to: target, bytes: n, seconds: Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9))
             }
-            try tick(n)
-        }
+        }, tick: { try tick(.copied($0)) })
         // make each drive write out its own cache too (fsync alone doesn't); some drives don't support it
-        for d in outs where fcntl(d, F_FULLFSYNC) != 0 && fsync(d) != 0 { throw SystemError() }
+        try together(outs.map { d in { if fcntl(d, F_FULLFSYNC) != 0 && fsync(d) != 0 { throw SystemError() } } })
     }
-    let sum = hex(h.finalize())
     var st = stat()
     let gotTimes = stat(src, &st) == 0
-    for tmp in tmps {
-        let sizeMatches = fileSize(tmp) == fileSize(src)
-        if try !sizeMatches || readHash(tmp, tick: tick) != sum {
+    let size = fileSize(src)
+    try together(tmps.map { tmp in {
+        if try fileSize(tmp) != size || readHash(tmp, tick: { try tick(.checked($0)) }) != sum {
             throw ImportProblem(message: "The copy didn’t match the card.")
         }
+    } })
+    for tmp in tmps {
         if gotTimes {
             var times = [st.st_atimespec, st.st_mtimespec]
             _ = utimensat(AT_FDCWD, tmp, &times, 0)
